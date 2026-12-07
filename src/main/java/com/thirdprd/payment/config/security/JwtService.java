@@ -1,7 +1,11 @@
 package com.thirdprd.payment.config.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
@@ -17,12 +21,29 @@ import java.util.UUID;
 @Service
 public class JwtService {
 
+    private static final String DEFAULT_DEV_SECRET = "FastPayDevOnlySecretKey2026_MustBeAtLeast256BitsLongForHmacSha256!";
+
     private final String secret;
     private static final long EXPIRATION_MS = 24 * 60 * 60 * 1000L; // 24 hours
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public JwtService(@Value("${jwt.secret:FastPayDevOnlySecretKey2026_MustBeAtLeast256BitsLongForHmacSha256!}") String secret) {
+    @Autowired(required = false)
+    private Environment environment;
+
+    public JwtService(@Value("${jwt.secret:" + DEFAULT_DEV_SECRET + "}") String secret) {
         this.secret = secret;
+    }
+
+    @PostConstruct
+    public void validateSecret() {
+        boolean isTestProfile = environment != null && environment.acceptsProfiles(Profiles.of("test"));
+        if (isTestProfile || environment == null) {
+            return;
+        }
+        if (secret == null || secret.isBlank() || secret.length() < 32 || DEFAULT_DEV_SECRET.equals(secret.trim())) {
+            throw new IllegalStateException(
+                    "SECURITY BLOCKER: jwt.secret must be set to a strong >= 32-character secret in non-test environments.");
+        }
     }
 
     public String generateToken(UUID merchantId, String email, String role) {

@@ -2,25 +2,27 @@
 
 import React, { useState } from 'react';
 import { RefreshCcw, CheckCircle2, AlertTriangle, ShieldCheck, Clock, FileCheck } from 'lucide-react';
-import { API_BASE_URL, getMerchantAuthHeaders } from '@/lib/api';
+import { merchantFetch, parseJsonSafely } from '@/lib/api';
 
 export default function ReconciliationPage() {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
+  const [error, setError] = useState('');
 
   const handleTriggerReconciliation = async () => {
+    setError('');
     try {
       setLoading(true);
-      const res = await fetch(`${API_BASE_URL}/api/v1/reconciliation/run`, {
+      const res = await merchantFetch('/api/v1/reconciliation/run', {
         method: 'POST',
-        headers: getMerchantAuthHeaders(),
       });
-      const json = await res.json();
-      if (json.success) {
-        setResult(json.data);
+      const json = await parseJsonSafely<any>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || (res.status === 403 ? 'Admin role required to trigger manual reconciliation' : `HTTP ${res.status}`));
       }
-    } catch (e) {
-      console.error('Failed to run reconciliation', e);
+      setResult(json.data);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to run reconciliation');
     } finally {
       setLoading(false);
     }
@@ -54,6 +56,11 @@ export default function ReconciliationPage() {
       </div>
 
       {/* SUMMARY STATS */}
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+          {error}
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-xs">
           <div className="flex items-center justify-between">

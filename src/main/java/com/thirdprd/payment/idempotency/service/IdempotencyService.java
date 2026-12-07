@@ -72,12 +72,28 @@ public class IdempotencyService {
         return lockService.acquireLock(lockKey, timeoutSeconds);
     }
 
+    public String acquireIdempotencyLockWithToken(UUID merchantId, String keyHeader, long timeoutSeconds) {
+        if (keyHeader == null || keyHeader.isBlank()) {
+            return "EMPTY_KEY";
+        }
+        String lockKey = "lock:idempotency:" + merchantId + ":" + keyHeader;
+        return lockService.acquireLockWithToken(lockKey, timeoutSeconds);
+    }
+
     public void releaseIdempotencyLock(UUID merchantId, String keyHeader) {
         if (keyHeader == null || keyHeader.isBlank()) {
             return;
         }
         String lockKey = "lock:idempotency:" + merchantId + ":" + keyHeader;
         lockService.releaseLock(lockKey);
+    }
+
+    public void releaseIdempotencyLockWithToken(UUID merchantId, String keyHeader, String lockToken) {
+        if (keyHeader == null || keyHeader.isBlank() || lockToken == null) {
+            return;
+        }
+        String lockKey = "lock:idempotency:" + merchantId + ":" + keyHeader;
+        lockService.releaseLockWithToken(lockKey, lockToken);
     }
 
     public Optional<IdempotencyKey> waitForCompletedRecord(UUID merchantId, String keyHeader, String requestHash, long maxWaitMs) {
@@ -164,7 +180,7 @@ public class IdempotencyService {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public IdempotencyKey saveIdempotencyRecord(UUID merchantId, String keyHeader, String requestHash, String responseBody, int statusCode) {
-        if (keyHeader == null || keyHeader.isBlank()) {
+        if (keyHeader == null || keyHeader.isBlank() || requestHash == null || requestHash.isBlank()) {
             return null;
         }
 

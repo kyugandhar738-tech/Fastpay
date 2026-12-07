@@ -58,6 +58,39 @@ export interface RefundResponse {
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 
+async function parseJsonSafely<T>(res: Response): Promise<ApiResponse<T> | null> {
+  try {
+    const text = await res.text();
+    if (!text) return null;
+    return JSON.parse(text) as ApiResponse<T>;
+  } catch {
+    return null;
+  }
+}
+
+export function getOrCreateAttemptIdempotencyKey(orderId: string, method: string): string {
+  const storageKey = `fastpay_idem_${orderId}_${method}`;
+  if (typeof window !== 'undefined') {
+    const existing = sessionStorage.getItem(storageKey);
+    if (existing) return existing;
+    const generated = `chk_${orderId}_${method}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    sessionStorage.setItem(storageKey, generated);
+    return generated;
+  }
+  return `chk_${orderId}_${method}_${Date.now()}`;
+}
+
+export function clearAttemptIdempotencyKey(orderId: string, method?: string): void {
+  if (typeof window === 'undefined') return;
+  if (method) {
+    sessionStorage.removeItem(`fastpay_idem_${orderId}_${method}`);
+    return;
+  }
+  ['UPI', 'CARD', 'NETBANKING'].forEach((m) => {
+    sessionStorage.removeItem(`fastpay_idem_${orderId}_${m}`);
+  });
+}
+
 function getAuthHeader(customKey?: string): string {
   if (customKey) return `Bearer ${customKey}`;
   if (typeof window !== 'undefined') {
@@ -65,6 +98,39 @@ function getAuthHeader(customKey?: string): string {
     if (storedKey) return `Bearer ${storedKey}`;
   }
   return '';
+}
+
+export async function createDemoOrder(amountPaise?: number): Promise<OrderResponse> {
+  const qs = amountPaise && amountPaise >= 100 ? `?amount=${amountPaise}` : '';
+  const res = await fetch(`${BASE_URL}/api/v1/checkout-session/demo-order${qs}`, {
+    method: 'POST',
+  });
+  const json = await parseJsonSafely<OrderResponse>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to create demo checkout session (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function createOrderFromPaymentLink(shortCode: string): Promise<{
+  order: OrderResponse;
+  merchantName: string;
+  description: string;
+  shortCode: string;
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/checkout-session/links/${encodeURIComponent(shortCode)}/order`, {
+    method: 'POST',
+  });
+  const json = await parseJsonSafely<{
+    order: OrderResponse;
+    merchantName: string;
+    description: string;
+    shortCode: string;
+  }>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Payment link is invalid or expired (HTTP ${res.status})`);
+  }
+  return json.data;
 }
 
 export async function createOrder(amountPaise: number, currency: string = 'INR', receipt: string = 'rcpt_001', apiKey?: string): Promise<OrderResponse> {
@@ -76,14 +142,14 @@ export async function createOrder(amountPaise: number, currency: string = 'INR',
     },
     body: JSON.stringify({ amount: amountPaise, currency, receipt }),
   });
-  const json: ApiResponse<OrderResponse> = await res.json();
-  if (!res.ok || !json.success || !json.data) {
-    throw new Error(json.error?.message || 'Failed to create order');
+  const json = await parseJsonSafely<OrderResponse>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to create order (HTTP ${res.status})`);
   }
   return json.data;
 }
 
-function normalizePayment(payment: any): PaymentResponse {
+export function normalizePayment(payment: any): PaymentResponse {
   if (payment && payment.status === 'CAPTURED') {
     return { ...payment, status: 'SUCCESS' };
   }
@@ -99,9 +165,9 @@ export async function getOrder(orderId: string, apiKey?: string): Promise<OrderR
     method: 'GET',
     headers: auth ? { 'Authorization': auth } : {},
   });
-  const json: ApiResponse<OrderResponse> = await res.json();
-  if (!res.ok || !json.success || !json.data) {
-    throw new Error(json.error?.message || 'Failed to fetch order');
+  const json = await parseJsonSafely<OrderResponse>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to fetch order (HTTP ${res.status})`);
   }
   return json.data;
 }
@@ -113,7 +179,7 @@ export async function createPayment(
   idempotencyKey?: string,
   apiKey?: string
 ): Promise<PaymentResponse> {
-  const key = idempotencyKey || `idem_${orderId}_${method}_${Date.now()}`;
+  const key = idempotencyKey || getOrCreateAttemptIdempotencyKey(orderId, method);
   const auth = getAuthHeader(apiKey);
   const endpoint = auth
     ? `${BASE_URL}/api/v1/payments`
@@ -134,9 +200,9 @@ export async function createPayment(
       ...extraParams,
     }),
   });
-  const json: ApiResponse<PaymentResponse> = await res.json();
-  if (!res.ok || !json.success || !json.data) {
-    throw new Error(json.error?.message || 'Failed to initiate payment');
+  const json = await parseJsonSafely<PaymentResponse>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to initiate payment (HTTP ${res.status})`);
   }
   return normalizePayment(json.data);
 }
@@ -150,9 +216,9 @@ export async function getPayment(paymentId: string, apiKey?: string): Promise<Pa
     method: 'GET',
     headers: auth ? { 'Authorization': auth } : {},
   });
-  const json: ApiResponse<PaymentResponse> = await res.json();
-  if (!res.ok || !json.success || !json.data) {
-    throw new Error(json.error?.message || 'Failed to fetch payment status');
+  const json = await parseJsonSafely<PaymentResponse>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to fetch payment status (HTTP ${res.status})`);
   }
   return normalizePayment(json.data);
 }

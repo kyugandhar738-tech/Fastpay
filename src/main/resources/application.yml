@@ -6,10 +6,28 @@ spring:
     name: payment-platform
 
   datasource:
-    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:payment_db}
-    username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:postgrespassword}
-    driver-class-name: org.postgresql.Driver
+    postgres:
+      url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:payment_db}
+      username: ${DB_USERNAME:postgres}
+      password: ${DB_PASSWORD:postgrespassword}
+      driver-class-name: org.postgresql.Driver
+      hikari:
+        pool-name: fastpay-postgres-pool
+        maximum-pool-size: ${DB_POOL_MAX:30}
+        minimum-idle: ${DB_POOL_MIN_IDLE:5}
+        connection-timeout: 5000
+        idle-timeout: 300000
+        max-lifetime: 1800000
+    mysql:
+      url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DB:payment_historian_db}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      username: ${MYSQL_USERNAME:mysqluser}
+      password: ${MYSQL_PASSWORD:mysqlpassword}
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      hikari:
+        pool-name: fastpay-mysql-pool
+        maximum-pool-size: ${MYSQL_POOL_MAX:15}
+        minimum-idle: ${MYSQL_POOL_MIN_IDLE:2}
+        connection-timeout: 3000
 
   jpa:
     open-in-view: false
@@ -23,12 +41,14 @@ spring:
   flyway:
     enabled: true
     baseline-on-migrate: true
-    locations: classpath:db/migration,classpath:db/migration/postgres
+    locations: classpath:db/migration/postgres
 
   data:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+  elasticsearch:
+    uris: ${ELASTICSEARCH_URIS:http://localhost:9200}
 
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
@@ -64,10 +84,22 @@ springdoc:
   swagger-ui:
     path: /swagger-ui.html
 
+jwt:
+  secret: ${JWT_SECRET:FastPayDevOnlySecretKey2026_MustBeAtLeast256BitsLongForHmacSha256!}
+
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:3001}
+
 webhook:
   secret: ${WEBHOOK_SECRET:test_shared_webhook_secret_key_123}
 
 payment:
+  provider: ${PAYMENT_PROVIDER:mock}
   reconciliation:
     interval-ms: 30000
     timeout-minutes: 2
+
+razorpay:
+  key_id: ${RAZORPAY_KEY_ID:rzp_test_mockKey}
+  key_secret: ${RAZORPAY_KEY_SECRET:mockSecret}
+  webhook_secret: ${RAZORPAY_WEBHOOK_SECRET:default_webhook_secret_key}

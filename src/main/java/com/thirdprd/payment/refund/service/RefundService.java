@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -44,6 +45,8 @@ public class RefundService {
     private List<PaymentProvider> allProviders;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.thirdprd.payment.ledger.service.LedgerService ledgerService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TransactionTemplate transactionTemplate;
 
     public RefundService(PaymentRepository paymentRepository,
                          RefundRepository refundRepository,
@@ -55,7 +58,22 @@ public class RefundService {
         this.stateMachine = stateMachine;
     }
 
-    @Transactional
+    private static final class RefundInitResult {
+        final Refund refund;
+        final RefundAttempt attempt;
+        final Payment payment;
+        final long currentRefundedTotal;
+        final boolean alreadyExists;
+
+        RefundInitResult(Refund refund, RefundAttempt attempt, Payment payment, long currentRefundedTotal, boolean alreadyExists) {
+            this.refund = refund;
+            this.attempt = attempt;
+            this.payment = payment;
+            this.currentRefundedTotal = currentRefundedTotal;
+            this.alreadyExists = alreadyExists;
+        }
+    }
+
     public RefundResponse createRefund(UUID merchantId, UUID paymentId, String idempotencyKey, CreateRefundRequest request) {
         // Validation: amount must be > 0
         if (request.getAmount() == null || request.getAmount() <= 0) {
@@ -96,76 +114,17 @@ public class RefundService {
         }
 
         try {
-            // Re-check idempotency after acquiring lock
-            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
-                if (existing.isPresent()) {
-                    return mapToResponse(existing.get());
-                }
+            // Transaction Phase 1: Lock Payment FOR UPDATE, validate refundable balance, persist REFUND_PENDING
+            RefundInitResult initResult = executeInTx(() -> initializeRefundInTx(merchantId, paymentId, idempotencyKey, request));
+            if (initResult.alreadyExists) {
+                return mapToResponse(initResult.refund);
             }
 
-            // Acquire database row-level pessimistic lock on Payment
-            Payment payment = paymentRepository.findByIdAndMerchantIdForUpdate(paymentId, merchantId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+            Refund refund = initResult.refund;
+            Payment payment = initResult.payment;
+            RefundAttempt attempt = initResult.attempt;
 
-            if (payment.getStatus() != PaymentStatus.SUCCESS
-                    && payment.getStatus() != PaymentStatus.PARTIALLY_REFUNDED
-                    && payment.getStatus() != PaymentStatus.REFUND_FAILED) {
-                throw new BusinessException(ErrorCode.BAD_REQUEST, "Payment cannot be refunded in current status: " + payment.getStatus());
-            }
-
-            // Running-total check
-            Long currentRefundedTotal = refundRepository.sumSuccessfulRefundAmountByPaymentId(paymentId);
-            if (currentRefundedTotal == null) currentRefundedTotal = 0L;
-
-            long remainingBalance = payment.getAmount() - currentRefundedTotal;
-            if (request.getAmount() > remainingBalance) {
-                throw new BusinessException(ErrorCode.BAD_REQUEST,
-                        String.format("Refund amount (%d paise) exceeds remaining refundable balance (%d paise)", request.getAmount(), remainingBalance));
-            }
-
-            // Save initial Refund record in REFUND_PENDING state
-            Refund refund = Refund.builder()
-                    .paymentId(paymentId)
-                    .merchantId(merchantId)
-                    .amount(request.getAmount())
-                    .currency(payment.getCurrency())
-                    .status(PaymentStatus.REFUND_PENDING)
-                    .idempotencyKey(idempotencyKey)
-                    .reason(request.getReason())
-                    .build();
-
-            try {
-                refund = refundRepository.save(refund);
-            } catch (DataIntegrityViolationException e) {
-                if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                    Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
-                    if (existing.isPresent()) return mapToResponse(existing.get());
-                }
-                throw e;
-            }
-
-            // Transition Payment -> REFUND_PENDING
-            stateMachine.validateTransition(payment.getStatus(), PaymentStatus.REFUND_PENDING);
-            payment.setStatus(PaymentStatus.REFUND_PENDING);
-            payment.setUpdatedAt(Instant.now());
-            paymentRepository.save(payment);
-
-            // Record Refund Attempt
-            String attemptId = "ref_att_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-            RefundAttempt attempt = RefundAttempt.builder()
-                    .attemptId(attemptId)
-                    .refundId(refund.getId())
-                    .provider(payment.getProvider())
-                    .status("INITIATED")
-                    .amount(request.getAmount())
-                    .startedAt(Instant.now())
-                    .build();
-            if (attemptRepository != null) {
-                attemptRepository.save(attempt);
-            }
-
-            // Execute provider refund call
+            // External PSP Network Phase: No database transaction or HikariCP connection held open
             RefundRequest providerRequest = RefundRequest.builder()
                     .refundId(refund.getId())
                     .providerPaymentId(payment.getProviderPaymentId())
@@ -200,67 +159,169 @@ public class RefundService {
             }
 
             int latency = (int) (System.currentTimeMillis() - startMs);
-            if (attempt != null && attemptRepository != null) {
-                attempt.setLatencyMs(latency);
-                attempt.setCompletedAt(Instant.now());
-                attempt.setStatus(providerResponse.isSuccess() ? "SUCCESS" : isTimeout ? "TIMEOUT" : "FAILED");
-                attempt.setErrorCode(providerResponse.getErrorCode());
-                attempt.setErrorDescription(providerResponse.getErrorDescription());
-                attempt.setProviderReference(providerResponse.getProviderRefundId());
-                attemptRepository.save(attempt);
-            }
+            final ProviderRefundResponse finalProviderResponse = providerResponse;
+            final boolean finalIsTimeout = isTimeout;
 
-            // Handle provider refund status
-            PaymentStatus refundTargetStatus;
-            if (providerResponse.isSuccess()) {
-                refundTargetStatus = (currentRefundedTotal + request.getAmount() >= payment.getAmount()) ?
-                        PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED;
-                refund.setStatus(PaymentStatus.SUCCESS);
-                refund.setProviderRefundId(providerResponse.getProviderRefundId());
-            } else if (isTimeout || "FORCE_TIMEOUT".equalsIgnoreCase(providerResponse.getErrorCode())) {
-                refundTargetStatus = PaymentStatus.REFUND_PENDING;
-                refund.setStatus(PaymentStatus.UNKNOWN);
-                refund.setErrorCode("REFUND_UNKNOWN");
-                refund.setErrorDescription("Refund submitted to gateway, timed out awaiting confirmation");
-            } else if ("PENDING".equalsIgnoreCase(providerResponse.getErrorCode()) || providerResponse.getErrorCode() == null) {
-                refundTargetStatus = PaymentStatus.REFUND_PENDING;
-                refund.setStatus(PaymentStatus.REFUND_PENDING);
-                refund.setErrorCode("REFUND_PENDING");
-                refund.setErrorDescription("Refund submitted to gateway, awaiting processing confirmation");
-            } else {
-                refundTargetStatus = PaymentStatus.REFUND_FAILED;
-                refund.setStatus(PaymentStatus.REFUND_FAILED);
-                refund.setErrorCode(providerResponse.getErrorCode());
-                refund.setErrorDescription(providerResponse.getErrorDescription());
-            }
+            // Transaction Phase 2: Persist attempt outcome, refund status, atomic ledger debit, and Payment transition
+            Refund finalizedRefund = executeInTx(() -> finalizeRefundInTx(
+                    merchantId, paymentId, refund, attempt, initResult.currentRefundedTotal,
+                    request.getAmount(), finalProviderResponse, finalIsTimeout, latency));
 
-            refund.setUpdatedAt(Instant.now());
-            refund = refundRepository.save(refund);
-
-            if (refund.getStatus() == PaymentStatus.SUCCESS && ledgerService != null) {
-                try {
-                    ledgerService.recordRefund(refund);
-                } catch (Exception e) {
-                    log.error("Failed to record refund in ledger: {}", e.getMessage());
-                }
-            }
-
-            // Transition Payment status via PaymentStateMachine
-            PaymentStatus oldPaymentStatus = payment.getStatus();
-            if (refundTargetStatus != oldPaymentStatus) {
-                stateMachine.validateTransition(oldPaymentStatus, refundTargetStatus);
-                payment.setStatus(refundTargetStatus);
-                payment.setUpdatedAt(Instant.now());
-                paymentRepository.save(payment);
-                log.info("PaymentId {} status transitioned from {} to {}", paymentId, oldPaymentStatus, refundTargetStatus);
-            }
-
-            return mapToResponse(refund);
+            return mapToResponse(finalizedRefund);
         } finally {
             if (lockToken != null && lockService != null) {
                 lockService.releaseLockWithToken(lockKey, lockToken);
             }
         }
+    }
+
+    private RefundInitResult initializeRefundInTx(UUID merchantId, UUID paymentId, String idempotencyKey, CreateRefundRequest request) {
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
+            if (existing.isPresent()) {
+                return new RefundInitResult(existing.get(), null, null, 0L, true);
+            }
+        }
+
+        // Acquire database row-level pessimistic lock on Payment
+        Payment payment = paymentRepository.findByIdAndMerchantIdForUpdate(paymentId, merchantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+
+        if (payment.getStatus() != PaymentStatus.SUCCESS
+                && payment.getStatus() != PaymentStatus.PARTIALLY_REFUNDED
+                && payment.getStatus() != PaymentStatus.REFUND_FAILED) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Payment cannot be refunded in current status: " + payment.getStatus());
+        }
+
+        // Running-total check (includes pending and UNKNOWN refunds so concurrent/timed-out refunds cannot over-refund)
+        Long currentRefundedTotal = refundRepository.sumSuccessfulRefundAmountByPaymentId(paymentId);
+        if (currentRefundedTotal == null) currentRefundedTotal = 0L;
+
+        long remainingBalance = payment.getAmount() - currentRefundedTotal;
+        if (request.getAmount() > remainingBalance) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    String.format("Refund amount (%d paise) exceeds remaining refundable balance (%d paise)", request.getAmount(), remainingBalance));
+        }
+
+        // Save initial Refund record in REFUND_PENDING state
+        Refund refund = Refund.builder()
+                .paymentId(paymentId)
+                .merchantId(merchantId)
+                .amount(request.getAmount())
+                .currency(payment.getCurrency())
+                .status(PaymentStatus.REFUND_PENDING)
+                .idempotencyKey(idempotencyKey)
+                .reason(request.getReason())
+                .build();
+
+        try {
+            refund = refundRepository.save(refund);
+        } catch (DataIntegrityViolationException e) {
+            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+                Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
+                if (existing.isPresent()) {
+                    return new RefundInitResult(existing.get(), null, null, 0L, true);
+                }
+            }
+            throw e;
+        }
+
+        // Transition Payment -> REFUND_PENDING
+        stateMachine.validateTransition(payment.getStatus(), PaymentStatus.REFUND_PENDING);
+        payment.setStatus(PaymentStatus.REFUND_PENDING);
+        payment.setUpdatedAt(Instant.now());
+        paymentRepository.save(payment);
+
+        // Record Refund Attempt
+        String attemptId = "ref_att_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        RefundAttempt attempt = RefundAttempt.builder()
+                .attemptId(attemptId)
+                .refundId(refund.getId())
+                .provider(payment.getProvider())
+                .status("INITIATED")
+                .amount(request.getAmount())
+                .startedAt(Instant.now())
+                .build();
+        if (attemptRepository != null) {
+            attempt = attemptRepository.save(attempt);
+        }
+
+        return new RefundInitResult(refund, attempt, payment, currentRefundedTotal, false);
+    }
+
+    private Refund finalizeRefundInTx(UUID merchantId, UUID paymentId, Refund refund, RefundAttempt attempt,
+                                      long currentRefundedTotal, long requestedAmount,
+                                      ProviderRefundResponse providerResponse, boolean isTimeout, int latency) {
+        if (attempt != null && attemptRepository != null) {
+            attempt.setLatencyMs(latency);
+            attempt.setCompletedAt(Instant.now());
+            attempt.setStatus(providerResponse.isSuccess() ? "SUCCESS" : isTimeout ? "TIMEOUT" : "FAILED");
+            attempt.setErrorCode(providerResponse.getErrorCode());
+            attempt.setErrorDescription(providerResponse.getErrorDescription());
+            attempt.setProviderReference(providerResponse.getProviderRefundId());
+            attemptRepository.save(attempt);
+        }
+
+        Payment payment = paymentRepository.findByIdAndMerchantIdForUpdate(paymentId, merchantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+
+        PaymentStatus refundTargetStatus;
+        if (providerResponse.isSuccess()) {
+            refundTargetStatus = (currentRefundedTotal + requestedAmount >= payment.getAmount()) ?
+                    PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED;
+            refund.setStatus(PaymentStatus.SUCCESS);
+            refund.setProviderRefundId(providerResponse.getProviderRefundId());
+        } else if (isTimeout || "FORCE_TIMEOUT".equalsIgnoreCase(providerResponse.getErrorCode())) {
+            refundTargetStatus = PaymentStatus.REFUND_PENDING;
+            refund.setStatus(PaymentStatus.UNKNOWN);
+            refund.setErrorCode("REFUND_UNKNOWN");
+            refund.setErrorDescription("Refund submitted to gateway, timed out awaiting confirmation");
+        } else if ("PENDING".equalsIgnoreCase(providerResponse.getErrorCode()) || providerResponse.getErrorCode() == null) {
+            refundTargetStatus = PaymentStatus.REFUND_PENDING;
+            refund.setStatus(PaymentStatus.REFUND_PENDING);
+            refund.setErrorCode("REFUND_PENDING");
+            refund.setErrorDescription("Refund submitted to gateway, awaiting processing confirmation");
+        } else {
+            refundTargetStatus = PaymentStatus.REFUND_FAILED;
+            refund.setStatus(PaymentStatus.REFUND_FAILED);
+            refund.setErrorCode(providerResponse.getErrorCode());
+            refund.setErrorDescription(providerResponse.getErrorDescription());
+        }
+
+        refund.setUpdatedAt(Instant.now());
+        refund = refundRepository.save(refund);
+
+        // Atomic ledger posting: do NOT swallow failures inside Tx 2
+        if (refund.getStatus() == PaymentStatus.SUCCESS && ledgerService != null) {
+            ledgerService.recordRefund(refund);
+        }
+
+        PaymentStatus oldPaymentStatus = payment.getStatus();
+        if (refundTargetStatus != oldPaymentStatus) {
+            stateMachine.validateTransition(oldPaymentStatus, refundTargetStatus);
+            payment.setStatus(refundTargetStatus);
+            payment.setUpdatedAt(Instant.now());
+            paymentRepository.save(payment);
+            log.info("PaymentId {} status transitioned from {} to {}", paymentId, oldPaymentStatus, refundTargetStatus);
+        }
+
+        return refund;
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<RefundResponse> findByIdempotencyKey(UUID merchantId, String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return Optional.empty();
+        }
+        return refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey)
+                .map(this::mapToResponse);
+    }
+
+    private <T> T executeInTx(java.util.function.Supplier<T> action) {
+        if (transactionTemplate != null) {
+            return transactionTemplate.execute(status -> action.get());
+        }
+        return action.get();
     }
 
     @Transactional(readOnly = true)

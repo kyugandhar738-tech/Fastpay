@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
-import { ArrowLeft, Lock, ShieldCheck } from 'lucide-react';
-import { createPayment, getOrder } from '../../../../lib/api';
+import { ArrowLeft, Lock, ShieldCheck, AlertCircle } from 'lucide-react';
+import { createDemoOrder, createPayment, getOrder, clearAttemptIdempotencyKey } from '../../../../lib/api';
 
 export default function CardPaymentPage() {
   const router = useRouter();
@@ -16,6 +16,7 @@ export default function CardPaymentPage() {
   const [name, setName] = useState('');
   const [saveCard, setSaveCard] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [orderAmountPaise, setOrderAmountPaise] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       const stored = sessionStorage.getItem(`order_amount_${orderId}`);
@@ -28,19 +29,28 @@ export default function CardPaymentPage() {
   });
 
   useEffect(() => {
-    if (orderId && orderId !== 'demo') {
-      getOrder(orderId)
+    if (!orderId) return;
+    if (orderId === 'demo') {
+      createDemoOrder()
         .then((ord) => {
-          if (ord?.amount) {
-            setOrderAmountPaise(ord.amount);
-            if (typeof window !== 'undefined') {
-              sessionStorage.setItem(`order_amount_${orderId}`, String(ord.amount));
-            }
-          }
+          sessionStorage.setItem(`order_amount_${ord.id}`, String(ord.amount));
+          router.replace(`/checkout/${ord.id}/card`);
         })
-        .catch(() => {});
+        .catch((err) => setSubmitError(err?.message || 'Unable to initialize demo order.'));
+      return;
     }
-  }, [orderId]);
+
+    getOrder(orderId)
+      .then((ord) => {
+        if (ord?.amount) {
+          setOrderAmountPaise(ord.amount);
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem(`order_amount_${orderId}`, String(ord.amount));
+          }
+        }
+      })
+      .catch((err) => setSubmitError(err?.message || 'Unable to fetch order amount.'));
+  }, [orderId, router]);
 
   const formattedAmount = (orderAmountPaise / 100).toLocaleString('en-IN', {
     style: 'currency',
@@ -50,30 +60,25 @@ export default function CardPaymentPage() {
 
   const handleCardPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (orderId === 'demo') return;
     setSubmitting(true);
+    setSubmitError('');
     try {
-      const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
-      const pay = await createPayment(targetOrderId, 'CARD', { amount: orderAmountPaise, confirm: true });
+      const pay = await createPayment(orderId, 'CARD', { amount: orderAmountPaise, confirm: true });
       if (typeof window !== 'undefined') {
         sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(pay));
         sessionStorage.setItem(`payment_${pay.id}`, JSON.stringify(pay));
       }
-      router.push(`/checkout/${orderId}/processing?method=CARD&paymentId=${pay.id}`);
-    } catch {
-      const fallbackPay = {
-        id: `pay_card_${Date.now()}`,
-        orderId,
-        merchantId: '11111111-1111-1111-1111-111111111111',
-        amount: orderAmountPaise,
-        currency: 'INR',
-        status: 'PROCESSING',
-        method: 'CARD',
-      };
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(fallbackPay));
-        sessionStorage.setItem(`payment_${fallbackPay.id}`, JSON.stringify(fallbackPay));
+      if (pay.status === 'SUCCESS') {
+        router.push(`/checkout/${orderId}/success?paymentId=${pay.id}`);
+      } else if (pay.status === 'FAILED') {
+        clearAttemptIdempotencyKey(orderId, 'CARD');
+        router.push(`/checkout/${orderId}/failed?paymentId=${pay.id}&code=${pay.errorCode || ''}&desc=${encodeURIComponent(pay.errorDescription || '')}`);
+      } else {
+        router.push(`/checkout/${orderId}/processing?method=CARD&paymentId=${pay.id}`);
       }
-      router.push(`/checkout/${orderId}/processing?method=CARD&paymentId=${fallbackPay.id}`);
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Card payment could not be initiated. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -195,14 +200,20 @@ export default function CardPaymentPage() {
           </div>
 
           {/* Bottom Sticky Blue Button */}
-          <div className="p-4 border-t border-gray-100 bg-white">
+          <div className="p-4 border-t border-gray-100 bg-white space-y-2">
+            {submitError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-medium flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{submitError}</span>
+              </div>
+            )}
             <button
               type="submit"
               disabled={submitting}
               className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center space-x-2 disabled:opacity-60"
             >
               <Lock className="w-4 h-4" />
-              <span>Pay {formattedAmount}</span>
+              <span>{submitting ? 'Processing...' : `Pay ${formattedAmount}`}</span>
             </button>
           </div>
         </form>

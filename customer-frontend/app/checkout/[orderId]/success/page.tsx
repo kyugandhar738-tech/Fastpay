@@ -36,26 +36,20 @@ export default function SuccessPage() {
     return 700000;
   });
 
+  const [fetchError, setFetchError] = useState<string>('');
+
   useEffect(() => {
     if (paymentIdParam) {
       getPayment(paymentIdParam)
-        .then(setPayment)
-        .catch((err) => {
-          console.warn('Error fetching payment for success screen:', err);
-          setPayment((prev) => prev || {
-            id: paymentIdParam,
-            orderId: orderId,
-            merchantId: '11111111-1111-1111-1111-111111111111',
-            amount: fallbackAmountPaise,
-            currency: 'INR',
-            status: 'SUCCESS',
-            provider: 'MOCK_PROVIDER',
-            providerPaymentId: 'pay_success_123',
-            method: 'UPI',
-          });
+        .then((data) => {
+          setPayment(data);
+          setFetchError('');
+        })
+        .catch((err: any) => {
+          setFetchError(err?.message || 'Unable to verify payment receipt from backend.');
         });
     }
-  }, [paymentIdParam, orderId, fallbackAmountPaise]);
+  }, [paymentIdParam]);
 
   const amountPaise = payment?.amount || fallbackAmountPaise || 700000;
   const formattedAmount = (amountPaise / 100).toLocaleString('en-IN', {
@@ -64,7 +58,8 @@ export default function SuccessPage() {
     minimumFractionDigits: 2,
   });
 
-  const nowFormatted = new Date().toLocaleString('en-IN', {
+  const timestampSource = payment?.updatedAt || payment?.createdAt;
+  const nowFormatted = (timestampSource ? new Date(timestampSource) : new Date()).toLocaleString('en-IN', {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -80,6 +75,22 @@ export default function SuccessPage() {
 
 
         <div className="flex-1 flex flex-col items-center justify-center text-center my-auto">
+          {fetchError && !payment ? (
+            <div className="space-y-4">
+              <div className="w-16 h-16 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto text-2xl font-bold">
+                !
+              </div>
+              <h1 className="text-xl font-bold text-gray-900">Receipt Unavailable</h1>
+              <p className="text-xs text-gray-600">{fetchError}</p>
+              <button
+                onClick={() => router.push(`/checkout/${orderId}`)}
+                className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors"
+              >
+                Back to Checkout
+              </button>
+            </div>
+          ) : (
+          <>
           {/* Success Checkmark Circle */}
           <div className="w-16 h-16 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-lg shadow-emerald-600/20 mb-4 text-2xl font-bold">
             ✓
@@ -105,7 +116,7 @@ export default function SuccessPage() {
 
             <div className="flex items-center justify-between text-gray-600 font-mono">
               <span className="text-gray-500 font-sans font-medium">Txn ID</span>
-              <span className="text-gray-900 font-bold">FP_TXN_{payment?.id?.slice(-6).toUpperCase() || '839381'}</span>
+              <span className="text-gray-900 font-bold truncate max-w-[180px]">{payment?.providerPaymentId || payment?.id || '—'}</span>
             </div>
 
             <div className="flex items-center justify-between text-gray-600">
@@ -121,6 +132,8 @@ export default function SuccessPage() {
           >
             Done
           </button>
+          </>
+          )}
         </div>
 
         {/* Footer */}

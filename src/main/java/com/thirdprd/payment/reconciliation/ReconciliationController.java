@@ -8,7 +8,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/reconciliation")
-@CrossOrigin(origins = "*")
 public class ReconciliationController {
 
     private final PaymentReconciliationScheduler reconciliationScheduler;

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
-import { getOrder, createPayment, getPayment, PaymentResponse } from '../../../../lib/api';
+import { getOrder, createDemoOrder, createPayment, getPayment, clearAttemptIdempotencyKey, PaymentResponse } from '../../../../lib/api';
 import { PaymentSseClient } from '../../../../lib/sse';
 import { ArrowLeft, Lock, AlertCircle, Clock } from 'lucide-react';
 
@@ -19,6 +19,7 @@ export default function UpiPaymentPage() {
   const [payment, setPayment] = useState<PaymentResponse | null>(null);
   const [vpaInput, setVpaInput] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string>('');
   const [orderAmountPaise, setOrderAmountPaise] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       const stored = sessionStorage.getItem(`order_amount_${orderId}`);
@@ -107,51 +108,59 @@ export default function UpiPaymentPage() {
 
     const initUpiSession = async () => {
       try {
+        if (orderId === 'demo') {
+          const demoOrder = await createDemoOrder();
+          sessionStorage.setItem(`order_amount_${demoOrder.id}`, String(demoOrder.amount));
+          router.replace(`/checkout/${demoOrder.id}/upi`);
+          return;
+        }
+
         let currentAmount = orderAmountPaise;
-        if (orderId && orderId !== 'demo') {
-          try {
-            const ord = await getOrder(orderId);
-            if (ord?.amount) {
-              currentAmount = ord.amount;
-              setOrderAmountPaise(ord.amount);
-              sessionStorage.setItem(`order_amount_${orderId}`, String(ord.amount));
-            }
-          } catch (e) {}
+        try {
+          const ord = await getOrder(orderId);
+          if (ord?.amount) {
+            currentAmount = ord.amount;
+            setOrderAmountPaise(ord.amount);
+            sessionStorage.setItem(`order_amount_${orderId}`, String(ord.amount));
+          }
+        } catch (err: any) {
+          setSubmitError(err?.message || 'Unable to verify order details');
         }
 
         let currentPayment: PaymentResponse | null = null;
-
         if (paymentIdParam) {
           currentPayment = await getPayment(paymentIdParam);
-        } else {
-          const stored = sessionStorage.getItem(`payment_${orderId}`);
-          if (stored) {
-            currentPayment = JSON.parse(stored);
-          } else {
-            const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
-            currentPayment = await createPayment(targetOrderId, 'UPI', { amount: currentAmount, initialQrOnly: true });
-          }
+          setPayment(currentPayment);
         }
 
-        setPayment(currentPayment);
         const resolvedAmount = currentPayment?.amount || currentAmount || 700000;
         if (currentPayment?.intentUri) {
           setUpiQrData(currentPayment.intentUri);
         } else {
           const amtRupees = (resolvedAmount / 100).toFixed(2);
-          const generatedUri = `upi://pay?pa=merchant@upi&pn=Acme%20Store&am=${amtRupees}&cu=INR`;
-          setUpiQrData(generatedUri);
+          setUpiQrData(`upi://pay?pa=merchant@upi&pn=Acme%20Store&am=${amtRupees}&cu=INR`);
         }
 
         if (currentPayment) {
+          if (currentPayment.status === 'SUCCESS') {
+            router.push(`/checkout/${orderId}/success?paymentId=${currentPayment.id}`);
+            return;
+          }
+          if (currentPayment.status === 'FAILED') {
+            clearAttemptIdempotencyKey(orderId, 'UPI');
+            router.push(`/checkout/${orderId}/failed?paymentId=${currentPayment.id}&code=${currentPayment.errorCode || ''}&desc=${encodeURIComponent(currentPayment.errorDescription || '')}`);
+            return;
+          }
+
           sseClient = new PaymentSseClient({
             paymentId: currentPayment.id,
-            timeoutMs: 300000, // 5 minutes
+            timeoutMs: 300000,
             onUpdate: (updated) => {
               setPayment(updated);
               if (updated.status === 'SUCCESS') {
                 router.push(`/checkout/${orderId}/success?paymentId=${updated.id}`);
               } else if (updated.status === 'FAILED') {
+                clearAttemptIdempotencyKey(orderId, 'UPI');
                 router.push(`/checkout/${orderId}/failed?paymentId=${updated.id}&code=${updated.errorCode || ''}&desc=${encodeURIComponent(updated.errorDescription || '')}`);
               }
             },
@@ -159,11 +168,10 @@ export default function UpiPaymentPage() {
               setIsExpired(true);
             },
           });
-
           sseClient.connect();
         }
-      } catch (err) {
-        console.warn('UPI page session setup error:', err);
+      } catch (err: any) {
+        setSubmitError(err?.message || 'Unable to initialize UPI checkout session.');
       }
     };
 
@@ -177,32 +185,26 @@ export default function UpiPaymentPage() {
   }, [orderId, paymentIdParam, router]);
 
   const handlePay = async () => {
-    if (isExpired) return;
+    if (isExpired || orderId === 'demo') return;
     setSubmitting(true);
+    setSubmitError('');
     const amountToPay = payment?.amount || orderAmountPaise || 700000;
     try {
-      const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
-      const pay = await createPayment(targetOrderId, 'UPI', { vpa: vpaInput, amount: amountToPay, confirm: true });
+      const pay = await createPayment(orderId, 'UPI', { vpa: vpaInput || undefined, amount: amountToPay, confirm: true });
       if (typeof window !== 'undefined') {
         sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(pay));
         sessionStorage.setItem(`payment_${pay.id}`, JSON.stringify(pay));
       }
-      router.push(`/checkout/${orderId}/processing?paymentId=${pay.id}`);
-    } catch (err) {
-      const fallbackPay = payment || {
-        id: `pay_upi_${Date.now()}`,
-        orderId,
-        merchantId: '11111111-1111-1111-1111-111111111111',
-        amount: amountToPay,
-        currency: 'INR',
-        status: 'PROCESSING',
-        method: 'UPI',
-      };
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(fallbackPay));
-        sessionStorage.setItem(`payment_${fallbackPay.id}`, JSON.stringify(fallbackPay));
+      if (pay.status === 'SUCCESS') {
+        router.push(`/checkout/${orderId}/success?paymentId=${pay.id}`);
+      } else if (pay.status === 'FAILED') {
+        clearAttemptIdempotencyKey(orderId, 'UPI');
+        router.push(`/checkout/${orderId}/failed?paymentId=${pay.id}&code=${pay.errorCode || ''}&desc=${encodeURIComponent(pay.errorDescription || '')}`);
+      } else {
+        router.push(`/checkout/${orderId}/processing?paymentId=${pay.id}`);
       }
-      router.push(`/checkout/${orderId}/processing?paymentId=${fallbackPay.id}`);
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Payment initiation failed. Please verify your UPI details and try again.');
     } finally {
       setSubmitting(false);
     }
@@ -388,13 +390,19 @@ export default function UpiPaymentPage() {
 
         {/* Bottom Sticky Blue Button */}
         {!isExpired && (
-          <div className="p-4 border-t border-gray-100 bg-white">
+          <div className="p-4 border-t border-gray-100 bg-white space-y-2">
+            {submitError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-medium flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{submitError}</span>
+              </div>
+            )}
             <button
               onClick={handlePay}
               disabled={submitting}
-              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center space-x-2"
+              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center space-x-2 disabled:opacity-60"
             >
-              <span>Pay {((payment?.amount || orderAmountPaise || 700000) / 100).toLocaleString('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}</span>
+              <span>{submitting ? 'Processing...' : `Pay ${((payment?.amount || orderAmountPaise || 700000) / 100).toLocaleString('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}`}</span>
               <Lock className="w-4 h-4" />
             </button>
           </div>

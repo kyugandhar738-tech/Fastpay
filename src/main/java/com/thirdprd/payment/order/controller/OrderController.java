@@ -40,7 +40,7 @@ public class OrderController {
         String requestJson = objectMapper.writeValueAsString(request);
         String requestHash = idempotencyService.computeHash(requestJson);
 
-        boolean holdingLock = false;
+        String lockToken = null;
         boolean reservedProcessingRecord = false;
         if (idempotencyKeyHeader != null && !idempotencyKeyHeader.isBlank()) {
             Optional<IdempotencyKey> existingKey = idempotencyService.checkIdempotency(merchantId, idempotencyKeyHeader, requestHash);
@@ -51,21 +51,23 @@ public class OrderController {
                 return ResponseEntity.status(existingKey.get().getStatusCode()).body(bodyToReturn);
             }
 
-            holdingLock = idempotencyService.acquireIdempotencyLock(merchantId, idempotencyKeyHeader, 30);
+            lockToken = idempotencyService.acquireIdempotencyLockWithToken(merchantId, idempotencyKeyHeader, 30);
             reservedProcessingRecord = idempotencyService.tryAcquireProcessingRecord(merchantId, idempotencyKeyHeader, requestHash);
             if (!reservedProcessingRecord) {
                 Optional<IdempotencyKey> completed = idempotencyService.waitForCompletedRecord(merchantId, idempotencyKeyHeader, requestHash, 5000);
                 if (completed.isPresent() && completed.get().getResponseBody() != null && completed.get().getStatusCode() != null) {
-                    if (holdingLock) {
-                        idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKeyHeader);
+                    if (lockToken != null) {
+                        idempotencyService.releaseIdempotencyLockWithToken(merchantId, idempotencyKeyHeader, lockToken);
+                        lockToken = null;
                     }
                     String rawBody = completed.get().getResponseBody();
                     JsonNode jsonNode = objectMapper.readTree(rawBody);
                     Object bodyToReturn = jsonNode.isTextual() ? objectMapper.readValue(jsonNode.asText(), Object.class) : jsonNode;
                     return ResponseEntity.status(completed.get().getStatusCode()).body(bodyToReturn);
                 }
-                if (holdingLock) {
-                    idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKeyHeader);
+                if (lockToken != null) {
+                    idempotencyService.releaseIdempotencyLockWithToken(merchantId, idempotencyKeyHeader, lockToken);
+                    lockToken = null;
                 }
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(ApiResponse.error("IDEMPOTENCY_IN_PROGRESS", "An order request with this Idempotency-Key is currently processing"));
@@ -88,10 +90,16 @@ public class OrderController {
             }
             throw ex;
         } finally {
-            if (holdingLock && idempotencyKeyHeader != null && !idempotencyKeyHeader.isBlank()) {
-                idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKeyHeader);
+            if (lockToken != null && idempotencyKeyHeader != null && !idempotencyKeyHeader.isBlank()) {
+                idempotencyService.releaseIdempotencyLockWithToken(merchantId, idempotencyKeyHeader, lockToken);
             }
         }
+    }
+
+    @GetMapping
+    public ResponseEntity<ApiResponse<java.util.List<OrderResponse>>> listOrders(
+            @AuthenticationPrincipal UUID merchantId) {
+        return ResponseEntity.ok(ApiResponse.success(orderService.getOrdersForMerchant(merchantId)));
     }
 
     @GetMapping("/{id}")

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Play, RotateCcw, AlertTriangle, Clock, Zap, CheckCircle, ShieldAlert, Cpu } from 'lucide-react';
-import { API_BASE_URL, getMerchantAuthHeaders } from '@/lib/api';
+import { merchantFetch, parseJsonSafely } from '@/lib/api';
 
 interface SimulationItem {
   providerCode: string;
@@ -21,19 +21,20 @@ export default function SimulationsPage() {
   const [latency, setLatency] = useState(0);
   const [healthy, setHealthy] = useState(true);
   const [actionMessage, setActionMessage] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
 
   const fetchSimulations = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`${API_BASE_URL}/api/v1/admin/simulations`, {
-        headers: getMerchantAuthHeaders(),
-      });
-      const json = await res.json();
-      if (json.success && json.data) {
-        setSimulations(json.data);
+      const res = await merchantFetch('/api/v1/admin/simulations');
+      const json = await parseJsonSafely<SimulationItem[]>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || (res.status === 403 ? 'Admin role required to access fault simulations' : `HTTP ${res.status}`));
       }
-    } catch (e) {
-      console.error('Failed to load simulations', e);
+      setSimulations(json.data || []);
+      setErrorMessage('');
+    } catch (e: any) {
+      setErrorMessage(e?.message || 'Failed to load simulations');
     } finally {
       setLoading(false);
     }
@@ -44,40 +45,43 @@ export default function SimulationsPage() {
   }, []);
 
   const handleApplySimulation = async () => {
+    setErrorMessage('');
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/admin/simulations/${selectedProvider}`, {
+      const res = await merchantFetch(`/api/v1/admin/simulations/${selectedProvider}`, {
         method: 'POST',
-        headers: getMerchantAuthHeaders(true),
         body: JSON.stringify({
           simulationMode: mode,
           injectedLatencyMs: Number(latency),
           healthy: healthy,
         }),
       });
-      const json = await res.json();
-      if (json.success) {
-        setActionMessage(`Applied ${mode} simulation to ${selectedProvider}!`);
-        setTimeout(() => setActionMessage(''), 4000);
-        fetchSimulations();
+      const json = await parseJsonSafely<any>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || `Failed to apply simulation (HTTP ${res.status})`);
       }
-    } catch (e) {
-      console.error('Failed to apply simulation', e);
+      setActionMessage(`Applied ${mode} simulation to ${selectedProvider}!`);
+      setTimeout(() => setActionMessage(''), 4000);
+      fetchSimulations();
+    } catch (e: any) {
+      setErrorMessage(e?.message || 'Failed to apply simulation');
     }
   };
 
   const handleResetAll = async () => {
+    setErrorMessage('');
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/admin/simulations/reset`, {
+      const res = await merchantFetch('/api/v1/admin/simulations/reset', {
         method: 'POST',
-        headers: getMerchantAuthHeaders(),
       });
-      if (res.ok) {
-        setActionMessage('All mock providers reset to NORMAL operating mode!');
-        setTimeout(() => setActionMessage(''), 4000);
-        fetchSimulations();
+      const json = await parseJsonSafely<any>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || `Failed to reset simulations (HTTP ${res.status})`);
       }
-    } catch (e) {
-      console.error('Failed to reset simulations', e);
+      setActionMessage('All mock providers reset to NORMAL operating mode!');
+      setTimeout(() => setActionMessage(''), 4000);
+      fetchSimulations();
+    } catch (e: any) {
+      setErrorMessage(e?.message || 'Failed to reset simulations');
     }
   };
 
@@ -131,6 +135,12 @@ export default function SimulationsPage() {
         </div>
       </div>
 
+      {errorMessage && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          {errorMessage}
+        </div>
+      )}
       {actionMessage && (
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
           <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />

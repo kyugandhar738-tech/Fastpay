@@ -18,6 +18,8 @@ spring:
   jpa:
     open-in-view: false
     show-sql: false
+    hibernate:
+      ddl-auto: update
   flyway:
     enabled: false
   data:
@@ -38,6 +40,10 @@ server:
 
 webhook:
   secret: test_shared_webhook_secret_key_123
+
+security:
+  api-key:
+    require-secret: false
 
 payment:
   reconciliation:

@@ -38,9 +38,7 @@ export default function LoginPage() {
         setErrorMessage(msg);
       }
     } catch (err) {
-      // Fallback for development offline testing
-      sessionStorage.setItem('fastpay_merchant_key', 'rzp_test_acme_key_001');
-      router.push('/dashboard');
+      setErrorMessage('Authentication service unavailable. Please ensure the FastPay backend is running and try again.');
     } finally {
       setLoading(false);
     }

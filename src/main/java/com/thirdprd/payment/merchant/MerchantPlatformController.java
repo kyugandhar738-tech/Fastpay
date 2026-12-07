@@ -21,7 +21,15 @@ import com.thirdprd.payment.user.repository.UserRepository;
 import com.thirdprd.payment.webhook.entity.MerchantWebhook;
 import com.thirdprd.payment.webhook.repository.MerchantWebhookRepository;
 import com.thirdprd.payment.merchant.entity.MerchantPaymentMethod;
+import com.thirdprd.payment.merchant.entity.MerchantApiKey;
+import com.thirdprd.payment.merchant.repository.MerchantApiKeyRepository;
 import com.thirdprd.payment.merchant.repository.MerchantPaymentMethodRepository;
+import com.thirdprd.payment.order.repository.OrderRepository;
+import com.thirdprd.payment.payment.entity.Payment;
+import com.thirdprd.payment.payment.repository.PaymentRepository;
+import com.thirdprd.payment.refund.entity.Refund;
+import com.thirdprd.payment.refund.repository.RefundRepository;
+import com.thirdprd.payment.common.enums.PaymentStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -29,6 +37,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -65,6 +75,14 @@ public class MerchantPlatformController {
     private final MerchantPaymentMethodRepository paymentMethodRepository;
     @Autowired(required = false)
     private MerchantRepository merchantRepository;
+    @Autowired(required = false)
+    private PaymentRepository paymentRepository;
+    @Autowired(required = false)
+    private OrderRepository orderRepository;
+    @Autowired(required = false)
+    private RefundRepository refundRepository;
+    @Autowired(required = false)
+    private MerchantApiKeyRepository apiKeyRepository;
 
     @Autowired
     public MerchantPlatformController(
@@ -154,6 +172,11 @@ public class MerchantPlatformController {
         }
 
         if (!passwordMatches) {
+            if (failedAttempts.size() > 10_000) {
+                long now = System.currentTimeMillis();
+                lockoutTimestamps.entrySet().removeIf(entry -> entry.getValue() < now);
+                failedAttempts.keySet().retainAll(lockoutTimestamps.keySet());
+            }
             int attempts = failedAttempts.getOrDefault(normalizedEmail, 0) + 1;
             failedAttempts.put(normalizedEmail, attempts);
             if (attempts >= 5) {
@@ -671,6 +694,140 @@ public class MerchantPlatformController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(member));
     }
 
+    @GetMapping("/refunds")
+    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getMerchantRefunds(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (refundRepository == null) {
+            return ResponseEntity.ok(ApiResponse.success(List.of()));
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Refund r : refundRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId)) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", r.getId().toString());
+            item.put("paymentId", r.getPaymentId().toString());
+            item.put("amount", r.getAmount());
+            item.put("currency", r.getCurrency());
+            item.put("status", r.getStatus().name());
+            item.put("reason", r.getReason() != null ? r.getReason() : "");
+            item.put("createdAt", r.getCreatedAt() != null ? r.getCreatedAt().toString() : "");
+            rows.add(item);
+        }
+        return ResponseEntity.ok(ApiResponse.success(rows));
+    }
+
+    @GetMapping("/dashboard-summary")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getDashboardSummary(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        List<Payment> payments = paymentRepository != null
+                ? paymentRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId)
+                : List.of();
+        List<Refund> refunds = refundRepository != null
+                ? refundRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId)
+                : List.of();
+
+        long totalVolumePaise = 0L;
+        long successVolumePaise = 0L;
+        long successCount = 0L;
+        Map<String, Long> methodCounts = new LinkedHashMap<>();
+        for (Payment p : payments) {
+            long amt = p.getAmount() != null ? p.getAmount() : 0L;
+            totalVolumePaise += amt;
+            if (p.getStatus() == PaymentStatus.SUCCESS || p.getStatus() == PaymentStatus.SETTLED
+                    || p.getStatus() == PaymentStatus.SETTLEMENT_PENDING) {
+                successVolumePaise += amt;
+                successCount++;
+            }
+            String m = p.getMethod() != null ? p.getMethod().toUpperCase() : "OTHER";
+            methodCounts.merge(m, 1L, Long::sum);
+        }
+
+        long totalRefundsPaise = refunds.stream()
+                .mapToLong(r -> r.getAmount() != null ? r.getAmount() : 0L)
+                .sum();
+
+        double successRate = payments.isEmpty() ? 0.0
+                : Math.round((successCount * 1000.0) / payments.size()) / 10.0;
+
+        List<Map<String, Object>> recent = new ArrayList<>();
+        for (int i = 0; i < Math.min(payments.size(), 10); i++) {
+            Payment p = payments.get(i);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", p.getId().toString());
+            row.put("orderId", p.getOrderId().toString());
+            row.put("amount", p.getAmount());
+            row.put("currency", p.getCurrency());
+            row.put("method", p.getMethod() != null ? p.getMethod() : "UPI");
+            row.put("provider", p.getProvider() != null ? p.getProvider() : "");
+            row.put("status", p.getStatus().name());
+            row.put("createdAt", p.getCreatedAt() != null ? p.getCreatedAt().toString() : "");
+            recent.add(row);
+        }
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("totalPaymentsCount", payments.size());
+        summary.put("totalVolumePaise", totalVolumePaise);
+        summary.put("successfulVolumePaise", successVolumePaise);
+        summary.put("successRatePercent", successRate);
+        summary.put("refundsCount", refunds.size());
+        summary.put("refundsVolumePaise", totalRefundsPaise);
+        summary.put("methodCounts", methodCounts);
+        summary.put("recentPayments", recent);
+        return ResponseEntity.ok(ApiResponse.success(summary));
+    }
+
+    @GetMapping("/api-keys")
+    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getMerchantApiKeys(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (apiKeyRepository == null) {
+            return ResponseEntity.ok(ApiResponse.success(List.of()));
+        }
+        List<Map<String, Object>> keys = new ArrayList<>();
+        for (MerchantApiKey k : apiKeyRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId)) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", k.getId().toString());
+            row.put("keyId", k.getKeyId());
+            row.put("isTestMode", Boolean.TRUE.equals(k.getIsTestMode()));
+            row.put("createdAt", k.getCreatedAt() != null ? k.getCreatedAt().toString() : "");
+            row.put("revokedAt", k.getRevokedAt() != null ? k.getRevokedAt().toString() : null);
+            keys.add(row);
+        }
+        return ResponseEntity.ok(ApiResponse.success(keys));
+    }
+
+    @PostMapping("/api-keys")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> createMerchantApiKey(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody(required = false) Map<String, Object> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (apiKeyRepository == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error("SERVICE_UNAVAILABLE", "API key repository unavailable"));
+        }
+        boolean isTestMode = request == null || !Boolean.FALSE.equals(request.get("isTestMode"));
+        String prefix = isTestMode ? "rzp_test_" : "rzp_live_";
+        String keyId = prefix + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String rawSecret = "sec_" + UUID.randomUUID().toString().replace("-", "");
+
+        MerchantApiKey entity = MerchantApiKey.builder()
+                .merchantId(merchantId)
+                .keyId(keyId)
+                .keySecretHash(passwordEncoder.encode(rawSecret))
+                .isTestMode(isTestMode)
+                .build();
+        entity = apiKeyRepository.save(entity);
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("id", entity.getId().toString());
+        data.put("keyId", keyId);
+        data.put("secret", rawSecret);
+        data.put("isTestMode", isTestMode);
+        data.put("createdAt", entity.getCreatedAt().toString());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(data));
+    }
+
     // =========================================================================
     // HELPER METHODS
     // =========================================================================
@@ -727,9 +884,26 @@ public class MerchantPlatformController {
                     .action(action)
                     .resourceType(resourceType)
                     .resourceId(resourceId)
-                    .ipAddress("127.0.0.1")
+                    .ipAddress(resolveClientIp())
                     .build();
             auditLogRepository.save(log);
         } catch (Exception ignored) {}
+    }
+
+    private String resolveClientIp() {
+        try {
+            if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+                jakarta.servlet.http.HttpServletRequest req = attrs.getRequest();
+                String forwardedFor = req.getHeader("X-Forwarded-For");
+                if (forwardedFor != null && !forwardedFor.isBlank()) {
+                    return forwardedFor.split(",")[0].trim();
+                }
+                if (req.getRemoteAddr() != null && !req.getRemoteAddr().isBlank()) {
+                    return req.getRemoteAddr();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "unknown";
     }
 }

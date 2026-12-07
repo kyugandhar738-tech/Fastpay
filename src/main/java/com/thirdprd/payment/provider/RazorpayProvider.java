@@ -120,19 +120,71 @@ public class RazorpayProvider implements PaymentProvider {
                         .build();
             } catch (RazorpayException e) {
                 log.error("Failed to fetch Razorpay payment status for {}: {}", providerPaymentId, e.getMessage());
+                return ProviderStatusResponse.builder()
+                        .providerPaymentId(providerPaymentId)
+                        .status(PaymentStatus.UNKNOWN)
+                        .errorCode("RAZORPAY_INQUIRY_ERROR")
+                        .errorDescription("Failed to verify payment status with Razorpay: " + e.getMessage())
+                        .build();
+            }
+        }
+
+        if (razorpayClient != null && providerPaymentId != null && providerPaymentId.startsWith("order_")) {
+            try {
+                java.util.List<com.razorpay.Payment> orderPayments = razorpayClient.orders.fetchPayments(providerPaymentId);
+                if (orderPayments == null || orderPayments.isEmpty()) {
+                    return ProviderStatusResponse.builder()
+                            .providerPaymentId(providerPaymentId)
+                            .status(PaymentStatus.PENDING)
+                            .errorDescription("No payments captured yet for Razorpay order")
+                            .build();
+                }
+                boolean hasCaptured = false;
+                boolean hasActive = false;
+                for (com.razorpay.Payment p : orderPayments) {
+                    PaymentStatus mapped = mapRazorpayStatus(p.get("status"));
+                    if (mapped == PaymentStatus.SUCCESS) {
+                        hasCaptured = true;
+                        break;
+                    }
+                    if (mapped == PaymentStatus.PROCESSING || mapped == PaymentStatus.PENDING) {
+                        hasActive = true;
+                    }
+                }
+                return ProviderStatusResponse.builder()
+                        .providerPaymentId(providerPaymentId)
+                        .status(hasCaptured ? PaymentStatus.SUCCESS : (hasActive ? PaymentStatus.PENDING : PaymentStatus.FAILED))
+                        .errorDescription(hasCaptured ? "captured" : (hasActive ? "pending" : "failed"))
+                        .build();
+            } catch (RazorpayException e) {
+                log.error("Failed to fetch Razorpay order payments for {}: {}", providerPaymentId, e.getMessage());
+                return ProviderStatusResponse.builder()
+                        .providerPaymentId(providerPaymentId)
+                        .status(PaymentStatus.UNKNOWN)
+                        .errorCode("RAZORPAY_INQUIRY_ERROR")
+                        .errorDescription("Failed to verify order status with Razorpay: " + e.getMessage())
+                        .build();
             }
         }
 
         return ProviderStatusResponse.builder()
                 .providerPaymentId(providerPaymentId)
-                .status(PaymentStatus.SUCCESS)
-                .errorDescription("captured")
+                .status(PaymentStatus.UNKNOWN)
+                .errorCode(razorpayClient == null ? "RAZORPAY_CLIENT_UNINITIALIZED" : "UNVERIFIED_PAYMENT_ID")
+                .errorDescription("Cannot verify Razorpay payment status without initialized SDK and valid payment/order reference")
                 .build();
     }
 
     @Override
     public ProviderRefundResponse refund(RefundRequest request) {
-        if (razorpayClient != null && request != null && request.getProviderPaymentId() != null && request.getProviderPaymentId().startsWith("pay_")) {
+        if (razorpayClient != null) {
+            if (request == null || request.getProviderPaymentId() == null || !request.getProviderPaymentId().startsWith("pay_")) {
+                return ProviderRefundResponse.builder()
+                        .success(false)
+                        .errorCode("INVALID_PROVIDER_PAYMENT_ID")
+                        .errorDescription("Razorpay refund requires a captured provider payment ID starting with 'pay_'")
+                        .build();
+            }
             try {
                 JSONObject refundRequest = new JSONObject();
                 refundRequest.put("amount", request.getAmount());
@@ -146,10 +198,19 @@ public class RazorpayProvider implements PaymentProvider {
                 log.error("Razorpay refund API call failed: {}", e.getMessage(), e);
                 return ProviderRefundResponse.builder()
                         .success(false)
-                .errorCode("PENDING")
-                .errorDescription("Razorpay refund call ambiguous or pending: " + e.getMessage())
-                .build();
+                        .errorCode("PENDING")
+                        .errorDescription("Razorpay refund call ambiguous or pending: " + e.getMessage())
+                        .build();
             }
+        }
+
+        String activeProvider = razorpayConfig.getPaymentProvider();
+        if (activeProvider != null && (activeProvider.equalsIgnoreCase("razorpay-test") || activeProvider.equalsIgnoreCase("razorpay-live"))) {
+            return ProviderRefundResponse.builder()
+                    .success(false)
+                    .errorCode("RAZORPAY_CLIENT_UNINITIALIZED")
+                    .errorDescription("Razorpay SDK client is uninitialized for active provider mode: " + activeProvider)
+                    .build();
         }
 
         return ProviderRefundResponse.builder()

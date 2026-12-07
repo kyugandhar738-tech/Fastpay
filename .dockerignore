@@ -1,0 +1,11 @@
+.git/
+target/
+node_modules/
+customer-frontend/node_modules/
+customer-frontend/.next/
+merchant-frontend/node_modules/
+merchant-frontend/.next/
+.env
+.env.*
+!.env.example
+*.log

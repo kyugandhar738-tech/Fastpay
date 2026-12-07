@@ -2,23 +2,49 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, AlertCircle } from 'lucide-react';
+import { merchantFetch, parseJsonSafely } from '../../../lib/api';
 
 export default function CreatePaymentLinkPage() {
   const router = useRouter();
 
-  const [amount, setAmount] = useState('4,500.00');
+  const [amount, setAmount] = useState('4500.00');
   const [description, setDescription] = useState('');
-  const [customerName, setCustomerName] = useState('John Doe');
-  const [email, setEmail] = useState('john@example.com');
-  const [phone, setPhone] = useState('+91');
+  const [customerName, setCustomerName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [allowPartial, setAllowPartial] = useState(false);
   const [expiryDate, setExpiryDate] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    alert(`Payment Link created for ₹${amount}! Link copied to clipboard.`);
-    router.push('/links');
+    const numericRupees = parseFloat(amount.replace(/,/g, ''));
+    if (isNaN(numericRupees) || numericRupees < 1) {
+      setError('Please enter a valid amount of at least ₹1.00');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = await merchantFetch('/api/v1/merchant/links', {
+        method: 'POST',
+        body: JSON.stringify({
+          amount: Math.round(numericRupees * 100),
+          description: description.trim() || 'FastPay Payment Link',
+        }),
+      });
+      const json = await parseJsonSafely<any>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || `Failed to create payment link (HTTP ${res.status})`);
+      }
+      router.push('/links');
+    } catch (err: any) {
+      setError(err?.message || 'Unable to create payment link.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -36,6 +62,12 @@ export default function CreatePaymentLinkPage() {
 
       {/* FORM IN BOX SHAPE CONTAINER */}
       <form onSubmit={handleCreate} className="bg-white border border-gray-200 rounded-xl p-6 shadow-2xs space-y-6">
+        {error && (
+          <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-medium flex items-center space-x-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
         {/* AMOUNT SECTION */}
         <div className="p-6 border border-gray-200 rounded-xl bg-gray-50/50 text-center space-y-2">
           <label className="block text-xs font-bold tracking-wider text-gray-400 uppercase">

@@ -11,12 +11,19 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class WebhookService {
 
     private static final Logger log = LoggerFactory.getLogger(WebhookService.class);
+    private static final Set<String> PLACEHOLDER_WEBHOOK_SECRETS = Set.of(
+            "default_webhook_secret_key", "xxxxxxxxxxxxxxxx", "placeholder"
+    );
 
     private final WebhookSignatureVerifier signatureVerifier;
     private final PaymentService paymentService;
@@ -24,6 +31,8 @@ public class WebhookService {
     private final PaymentEventPublisher eventPublisher;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.thirdprd.payment.webhook.repository.WebhookInboundEventRepository inboundEventRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.thirdprd.payment.provider.config.RazorpayConfig razorpayConfig;
 
     public WebhookService(WebhookSignatureVerifier signatureVerifier,
                           PaymentService paymentService,
@@ -42,12 +51,17 @@ public class WebhookService {
     }
 
     public WebhookIngestionResult ingestWebhook(String provider, String signature, String rawPayload) {
+        return ingestWebhook(provider, signature, null, rawPayload);
+    }
+
+    public WebhookIngestionResult ingestWebhook(String provider, String signature, String eventIdHeader, String rawPayload) {
+        String providerSecret = resolveProviderSecret(provider);
+
         // Step 1: Verify HMAC signature directly on raw bytes string
-        boolean isSignatureValid = signatureVerifier.verifySignature(rawPayload, signature, null);
-        String providerEventId = extractProviderEventId(rawPayload);
+        boolean isSignatureValid = signatureVerifier.verifySignature(rawPayload, signature, providerSecret);
+        String providerEventId = extractProviderEventId(provider, rawPayload, eventIdHeader);
         UUID webhookEventId = UUID.randomUUID();
 
-        // Step 2: Publish WebhookReceivedEvent containing signature audit status and raw payload
         WebhookReceivedEvent event = new WebhookReceivedEvent(
                 webhookEventId,
                 provider,
@@ -56,22 +70,21 @@ public class WebhookService {
                 isSignatureValid
         );
 
-        eventPublisher.publishWebhookReceived(event);
-
-        // Step 3: Explicit early-return if signature is invalid (NEVER touch PaymentStateMachine)
+        // Step 2: Explicit early-return if signature is invalid (publish audit event only, NEVER touch PaymentStateMachine)
         if (!isSignatureValid) {
+            eventPublisher.publishWebhookReceived(event);
             log.warn("Invalid signature for webhook event {} from {}. Published audit event but aborting state transition.", providerEventId, provider);
             return WebhookIngestionResult.INVALID_SIGNATURE;
         }
 
-        // Step 4: Check deduplication table
+        // Step 3: Deduplicate BEFORE publishing valid WebhookReceivedEvent to RabbitMQ/async consumers
         if (inboundEventRepository != null) {
             if (inboundEventRepository.existsByProviderAndProviderEventId(provider, providerEventId)) {
-                log.info("Duplicate webhook event {} from {} already processed. Acknowledging duplicate delivery with SUCCESS.", providerEventId, provider);
-                return WebhookIngestionResult.SUCCESS;
+                log.info("Duplicate webhook event {} from {} already processed. Skipping duplicate dispatch.", providerEventId, provider);
+                return WebhookIngestionResult.DUPLICATE_ALREADY_PROCESSED;
             }
             try {
-                String payloadHash = org.springframework.util.DigestUtils.md5DigestAsHex(rawPayload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                String payloadHash = sha256Hex(rawPayload != null ? rawPayload : "");
                 com.thirdprd.payment.webhook.entity.WebhookInboundEvent inboundEvent =
                         com.thirdprd.payment.webhook.entity.WebhookInboundEvent.builder()
                                 .provider(provider)
@@ -81,26 +94,57 @@ public class WebhookService {
                                 .build();
                 inboundEventRepository.save(inboundEvent);
             } catch (org.springframework.dao.DataIntegrityViolationException e) {
-                log.info("Duplicate concurrent webhook event {} from {} captured via DB unique constraint. Acknowledging with SUCCESS.", providerEventId, provider);
-                return WebhookIngestionResult.SUCCESS;
+                log.info("Duplicate concurrent webhook event {} from {} captured via DB unique constraint. Skipping duplicate dispatch.", providerEventId, provider);
+                return WebhookIngestionResult.DUPLICATE_ALREADY_PROCESSED;
             }
         }
+
+        // Step 4: Publish verified, non-duplicate WebhookReceivedEvent
+        eventPublisher.publishWebhookReceived(event);
 
         return WebhookIngestionResult.SUCCESS;
     }
 
+    private String resolveProviderSecret(String provider) {
+        if ("RAZORPAY".equalsIgnoreCase(provider) && razorpayConfig != null) {
+            String rzpSecret = razorpayConfig.getWebhookSecret();
+            if (rzpSecret != null && !rzpSecret.isBlank()
+                    && !PLACEHOLDER_WEBHOOK_SECRETS.contains(rzpSecret.trim().toLowerCase())) {
+                return rzpSecret;
+            }
+        }
+        return null;
+    }
+
     @Async("webhookTaskExecutor")
     public void processWebhookAsync(WebhookReceivedEvent event) {
+        try {
+            processWebhookEvent(event);
+        } catch (Exception e) {
+            log.error("Failed to process webhook event ID: {}",
+                    event != null ? event.getProviderEventId() : "null", e);
+        }
+    }
+
+    /**
+     * Synchronous webhook state transition handler used by RabbitMQ listeners so transient DB/service
+     * failures propagate back to the broker for retry and DLQ routing.
+     */
+    public void processWebhookEvent(WebhookReceivedEvent event) {
         if (event == null || Boolean.FALSE.equals(event.getSignatureValid())) {
             log.warn("Skipping state processing for webhook event: missing event or invalid signature");
             return;
         }
 
+        JsonNode root;
         try {
-            JsonNode root = objectMapper.readTree(event.getRawPayload());
+            root = objectMapper.readTree(event.getRawPayload());
             if (root.isTextual()) {
                 root = objectMapper.readTree(root.asText());
             }
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Malformed webhook payload for event ID: " + event.getProviderEventId(), e);
+        }
             String providerPaymentId = null;
             PaymentStatus targetStatus = null;
             String errorCode = null;
@@ -203,32 +247,39 @@ public class WebhookService {
             }
 
             log.info("Successfully processed webhook event ID: {}", event.getProviderEventId());
-        } catch (Exception e) {
-            log.error("Failed to process webhook event ID: {}", event.getProviderEventId(), e);
-        }
     }
 
     public void processWebhookAsync(UUID webhookEventId) {
         log.warn("Legacy processWebhookAsync called with UUID {}; state processing delegated to WebhookReceivedEvent consumer", webhookEventId);
     }
 
-    private String extractProviderEventId(String rawPayload) {
+    private String extractProviderEventId(String provider, String rawPayload, String eventIdHeader) {
+        if (eventIdHeader != null && !eventIdHeader.isBlank()) {
+            return eventIdHeader.trim();
+        }
         try {
             JsonNode node = objectMapper.readTree(rawPayload);
-            if (node.has("eventId")) {
+            if (node.has("eventId") && !node.get("eventId").asText().isBlank()) {
                 return node.get("eventId").asText();
             }
-            if (node.has("event_id")) {
+            if (node.has("event_id") && !node.get("event_id").asText().isBlank()) {
                 return node.get("event_id").asText();
             }
-            if (node.has("id")) {
+            if (node.has("id") && !node.get("id").asText().isBlank()) {
                 return node.get("id").asText();
-            }
-            if (node.has("event") && node.has("payload")) {
-                return "evt_rzp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
             }
         } catch (Exception ignored) {
         }
-        return "evt_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String deterministicInput = (provider != null ? provider.toUpperCase() : "UNKNOWN") + ":" + (rawPayload != null ? rawPayload : "");
+        return "evt_hash_" + sha256Hex(deterministicInput).substring(0, 24);
+    }
+
+    private String sha256Hex(String input) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            return Integer.toHexString(input.hashCode());
+        }
     }
 }

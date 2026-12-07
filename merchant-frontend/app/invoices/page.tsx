@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { FileText, Plus, Download, X } from 'lucide-react';
-import { API_BASE_URL } from '../../lib/api';
+import { merchantFetch } from '../../lib/api';
 
 export default function InvoicesPage() {
   const [invoices, setInvoices] = useState<any[]>([]);
@@ -14,10 +14,7 @@ export default function InvoicesPage() {
   useEffect(() => {
     async function fetchInvoices() {
       try {
-        const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-        const res = await fetch(`${API_BASE_URL}/api/v1/merchant/invoices`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await merchantFetch('/api/v1/merchant/invoices');
         const data = await res.json();
         if (data.data) {
           setInvoices(data.data);
@@ -35,13 +32,8 @@ export default function InvoicesPage() {
     setCreating(true);
 
     try {
-      const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-      const res = await fetch(`${API_BASE_URL}/api/v1/merchant/invoices`, {
+      const res = await merchantFetch('/api/v1/merchant/invoices', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
         body: JSON.stringify({ total: parseInt(amount, 10) * 100 })
       });
       const data = await res.json();

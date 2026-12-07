@@ -3,9 +3,13 @@ package com.thirdprd.payment.provider;
 import com.razorpay.Order;
 import com.razorpay.OrderClient;
 import com.razorpay.RazorpayClient;
+import com.thirdprd.payment.common.enums.PaymentStatus;
 import com.thirdprd.payment.provider.config.RazorpayConfig;
 import com.thirdprd.payment.provider.dto.PaymentRequest;
+import com.thirdprd.payment.provider.dto.ProviderRefundResponse;
 import com.thirdprd.payment.provider.dto.ProviderResponse;
+import com.thirdprd.payment.provider.dto.ProviderStatusResponse;
+import com.thirdprd.payment.provider.dto.RefundRequest;
 import org.json.JSONObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -129,6 +133,28 @@ class RazorpayProviderTest {
         boolean isValid = razorpayProvider.verifySignature(payload, validSignature, secret);
 
         assertTrue(isValid, "RazorpayProvider must accept valid HMAC SHA256 signature");
+    }
+
+    @Test
+    void testGetStatusReturnsUnknownInsteadOfFalseSuccessWhenClientUninitialized() {
+        ProviderStatusResponse status = razorpayProvider.getStatus("order_unverified_123");
+
+        assertEquals(PaymentStatus.UNKNOWN, status.getStatus());
+        assertEquals("RAZORPAY_CLIENT_UNINITIALIZED", status.getErrorCode());
+    }
+
+    @Test
+    void testRefundRejectsNonPaymentIdWhenClientInitialized() {
+        RazorpayProvider providerWithClient = new RazorpayProvider(razorpayConfig, razorpayClient);
+        RefundRequest req = RefundRequest.builder()
+                .providerPaymentId("order_not_payment_123")
+                .amount(1000L)
+                .build();
+
+        ProviderRefundResponse response = providerWithClient.refund(req);
+
+        assertFalse(response.isSuccess());
+        assertEquals("INVALID_PROVIDER_PAYMENT_ID", response.getErrorCode());
     }
 
     private String calculateHmacSha256(String data, String key) {

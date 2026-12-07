@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Sliders, Shield, ArrowRight, Plus, RefreshCw, CheckCircle2, Zap } from 'lucide-react';
-import { API_BASE_URL, getMerchantAuthHeaders } from '@/lib/api';
+import { Sliders, Shield, ArrowRight, Plus, RefreshCw, CheckCircle2, Zap, AlertCircle } from 'lucide-react';
+import { merchantFetch, parseJsonSafely } from '@/lib/api';
 
 interface RoutingRule {
   id: string;
@@ -19,6 +19,7 @@ interface RoutingRule {
 export default function RoutingPage() {
   const [rules, setRules] = useState<RoutingRule[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [newRule, setNewRule] = useState({
     name: '',
@@ -31,17 +32,17 @@ export default function RoutingPage() {
   });
 
   const fetchRules = async () => {
+    setError('');
     try {
       setLoading(true);
-      const res = await fetch(`${API_BASE_URL}/api/v1/routing/rules`, {
-        headers: getMerchantAuthHeaders(),
-      });
-      const json = await res.json();
-      if (json.success && json.data) {
-        setRules(json.data);
+      const res = await merchantFetch('/api/v1/routing/rules');
+      const json = await parseJsonSafely<RoutingRule[]>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || `Failed to load routing rules (HTTP ${res.status})`);
       }
-    } catch (e) {
-      console.error('Failed to fetch routing rules', e);
+      setRules(json.data || []);
+    } catch (e: any) {
+      setError(e?.message || 'Failed to fetch routing rules');
     } finally {
       setLoading(false);
     }
@@ -53,6 +54,7 @@ export default function RoutingPage() {
 
   const handleCreateRule = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError('');
     try {
       const payload = {
         name: newRule.name,
@@ -65,26 +67,27 @@ export default function RoutingPage() {
         isActive: true,
       };
 
-      const res = await fetch(`${API_BASE_URL}/api/v1/routing/rules`, {
+      const res = await merchantFetch('/api/v1/routing/rules', {
         method: 'POST',
-        headers: getMerchantAuthHeaders(true),
         body: JSON.stringify(payload),
       });
-      if (res.ok) {
-        setShowAddModal(false);
-        setNewRule({
-          name: '',
-          paymentMethod: 'ALL',
-          minAmount: 0,
-          maxAmount: 10000000,
-          targetProvider: 'PSP_A',
-          priority: 1,
-          weight: 100,
-        });
-        fetchRules();
+      const json = await parseJsonSafely<RoutingRule>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || `Failed to create routing rule (HTTP ${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to create rule', err);
+      setShowAddModal(false);
+      setNewRule({
+        name: '',
+        paymentMethod: 'ALL',
+        minAmount: 0,
+        maxAmount: 10000000,
+        targetProvider: 'PSP_A',
+        priority: 1,
+        weight: 100,
+      });
+      fetchRules();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to create rule');
     }
   };
 
@@ -121,6 +124,12 @@ export default function RoutingPage() {
       </div>
 
       {/* ALGORITHM SCORING EXPLANATION */}
+      {error && (
+        <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-medium flex items-center space-x-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-xs">
           <div className="flex items-center justify-between text-xs text-gray-500 font-medium">

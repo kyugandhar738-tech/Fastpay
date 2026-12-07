@@ -23,6 +23,7 @@ import com.thirdprd.payment.statemachine.PaymentStateMachine;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -57,6 +58,8 @@ public class PaymentService {
     private com.thirdprd.payment.idempotency.service.IdempotencyLockService lockService;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.thirdprd.payment.ledger.service.LedgerService ledgerService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TransactionTemplate transactionTemplate;
 
     public PaymentService(OrderService orderService,
                           OrderRepository orderRepository,
@@ -76,22 +79,35 @@ public class PaymentService {
         this.eventPublisher = eventPublisher;
     }
 
-    @Transactional
+    private static final List<PaymentStatus> ACTIVE_OR_COMPLETED_PAYMENT_STATUSES = List.of(
+            PaymentStatus.PROCESSING,
+            PaymentStatus.PENDING,
+            PaymentStatus.SUCCESS,
+            PaymentStatus.UNKNOWN,
+            PaymentStatus.SETTLEMENT_PENDING,
+            PaymentStatus.SETTLED
+    );
+
+    private static final class PaymentInitResult {
+        final Payment payment;
+        final Order order;
+        final Map<String, Object> notesMap;
+        final boolean alreadyExists;
+
+        PaymentInitResult(Payment payment, Order order, Map<String, Object> notesMap, boolean alreadyExists) {
+            this.payment = payment;
+            this.order = order;
+            this.notesMap = notesMap;
+            this.alreadyExists = alreadyExists;
+        }
+    }
+
     public PaymentResponse createPayment(UUID merchantId, String idempotencyKey, CreatePaymentRequest request) {
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<Payment> existingPayment = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
             if (existingPayment.isPresent()) {
                 Payment existing = existingPayment.get();
-                if (request != null && request.getOrderId() != null) {
-                    try {
-                        Order order = orderService.getOrderEntity(merchantId, request.getOrderId());
-                        if (order != null && !existing.getAmount().equals(order.getAmount())) {
-                            throw new com.thirdprd.payment.common.exception.IdempotencyConflictException(idempotencyKey);
-                        }
-                    } catch (com.thirdprd.payment.common.exception.IdempotencyConflictException ice) {
-                        throw ice;
-                    } catch (Exception ignored) {}
-                }
+                validateIdempotencyAmountMatch(merchantId, idempotencyKey, request, existing);
                 return mapToResponse(existing);
             }
         }
@@ -107,100 +123,52 @@ public class PaymentService {
                 for (int i = 0; i < 60; i++) {
                     try {
                         Thread.sleep(50);
-                    } catch (InterruptedException ignored) {
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
                     }
                     Optional<Payment> existing = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
                     if (existing.isPresent()) {
                         Payment ex = existing.get();
-                        if (request != null && request.getOrderId() != null) {
-                            try {
-                                Order order = orderService.getOrderEntity(merchantId, request.getOrderId());
-                                if (order != null && !ex.getAmount().equals(order.getAmount())) {
-                                    throw new com.thirdprd.payment.common.exception.IdempotencyConflictException(idempotencyKey);
-                                }
-                            } catch (com.thirdprd.payment.common.exception.IdempotencyConflictException ice) {
-                                throw ice;
-                            } catch (Exception ignored) {}
-                        }
+                        validateIdempotencyAmountMatch(merchantId, idempotencyKey, request, ex);
                         return mapToResponse(ex);
                     }
                 }
                 lockToken = lockService.acquireLockWithToken(lockKey, 30);
             } else {
-                // Re-check after acquiring lock in case previous thread finished
                 Optional<Payment> existingAfterLock = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
                 if (existingAfterLock.isPresent()) {
                     lockService.releaseLockWithToken(lockKey, lockToken);
                     lockToken = null;
                     Payment ex = existingAfterLock.get();
-                    if (request != null && request.getOrderId() != null) {
-                        try {
-                            Order order = orderService.getOrderEntity(merchantId, request.getOrderId());
-                            if (order != null && !ex.getAmount().equals(order.getAmount())) {
-                                throw new com.thirdprd.payment.common.exception.IdempotencyConflictException(idempotencyKey);
-                            }
-                        } catch (com.thirdprd.payment.common.exception.IdempotencyConflictException ice) {
-                            throw ice;
-                        } catch (Exception ignored) {}
-                    }
+                    validateIdempotencyAmountMatch(merchantId, idempotencyKey, request, ex);
                     return mapToResponse(ex);
                 }
             }
         }
 
         try {
-            Order order = orderService.getOrderEntity(merchantId, request.getOrderId());
-
-            if (order.getStatus() == OrderStatus.PAID) {
-                throw new BusinessException(ErrorCode.BAD_REQUEST, "Order has already been paid");
+            // Transaction Phase 1: Lock Order FOR UPDATE, validate no duplicate/active payment, commit PROCESSING row
+            PaymentInitResult initResult = executeInTx(() -> initializePaymentInTx(merchantId, idempotencyKey, request));
+            if (initResult.alreadyExists) {
+                return mapToResponse(initResult.payment);
             }
 
-            Payment payment = Payment.builder()
-                    .orderId(order.getId())
-                    .merchantId(merchantId)
-                    .amount(order.getAmount())
-                    .currency(order.getCurrency())
-                    .status(PaymentStatus.CREATED)
-                    .method(request.getMethod())
-                    .idempotencyKey(idempotencyKey)
-                    .provider(paymentProvider.getProviderName())
-                    .build();
-            try {
-                payment = paymentRepository.save(payment);
-            } catch (DataIntegrityViolationException e) {
-                if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                    Optional<Payment> existing = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
-                    if (existing.isPresent()) {
-                        return mapToResponse(existing.get());
-                    }
-                }
-                throw e;
-            }
-            recordEvent(payment.getId(), null, PaymentStatus.CREATED, "Payment record initialized");
-
-            // Transition CREATED -> PROCESSING
-            transitionPaymentStatus(payment, PaymentStatus.PROCESSING, "Initiating payment with gateway provider");
-
-            Map<String, Object> notesMap = request.getNotes();
-            if (notesMap == null && order.getNotes() != null && !order.getNotes().isBlank()) {
-                try {
-                    notesMap = objectMapper.readValue(order.getNotes(), new TypeReference<Map<String, Object>>() {});
-                } catch (Exception ignored) {
-                }
-            }
+            Payment payment = initResult.payment;
 
             PaymentRequest providerRequest = PaymentRequest.builder()
                     .paymentId(payment.getId())
-                    .orderId(order.getId())
+                    .orderId(initResult.order.getId())
                     .merchantId(merchantId)
                     .amount(payment.getAmount())
                     .currency(payment.getCurrency())
                     .method(payment.getMethod())
                     .vpa(request.getVpa())
                     .upiFlow(request.getUpiFlow())
-                    .notes(notesMap)
+                    .notes(initResult.notesMap)
                     .build();
 
+            // External PSP Network Phase: No database transaction or HikariCP connection held open
             ProviderResponse providerResponse;
             if (orchestrator != null) {
                 providerResponse = orchestrator.orchestratePayment(payment, providerRequest);
@@ -211,34 +179,11 @@ public class PaymentService {
 
                 log.info("[PERF_TIMING] paymentId={} | hop=T2_provider_call | latencyMs={}", payment.getId(), providerLatency);
 
-                payment.setProviderPaymentId(providerResponse.getProviderPaymentId());
-                if (providerResponse.getProviderName() != null) {
-                    payment.setProvider(providerResponse.getProviderName());
-                }
-                if (providerResponse.getUpiReferenceId() != null) {
-                    payment.setUpiReferenceId(providerResponse.getUpiReferenceId());
-                }
-                if (providerResponse.getVpa() != null) {
-                    payment.setVpa(providerResponse.getVpa());
-                }
-
-                if (providerResponse.getStatus() == PaymentStatus.PENDING) {
-                    transitionPaymentStatus(payment, PaymentStatus.PENDING, "Payment pending provider completion");
-                } else if (providerResponse.isSuccess()) {
-                    transitionPaymentStatus(payment, PaymentStatus.SUCCESS, "Payment authorized by provider");
-                    order.setStatus(OrderStatus.PAID);
-                    orderRepository.save(order);
-                    if (ledgerService != null) {
-                        ledgerService.recordPaymentSuccess(payment, null);
-                    }
-                } else {
-                    payment.setErrorCode(providerResponse.getErrorCode());
-                    payment.setErrorDescription(providerResponse.getErrorDescription());
-                    transitionPaymentStatus(payment, PaymentStatus.FAILED, "Payment declined or failed at provider");
-                }
-
-                payment.setUpdatedAt(Instant.now());
-                payment = paymentRepository.save(payment);
+                // Transaction Phase 2 (fallback when orchestrator is absent): Persist provider outcome + order + ledger
+                final ProviderResponse finalResp = providerResponse;
+                final UUID payId = payment.getId();
+                final UUID ordId = initResult.order.getId();
+                payment = executeInTx(() -> applyDirectProviderOutcomeInTx(payId, ordId, finalResp));
             }
 
             Payment reloadedPayment = paymentRepository.findById(payment.getId()).orElse(payment);
@@ -253,11 +198,144 @@ public class PaymentService {
         }
     }
 
+    private PaymentInitResult initializePaymentInTx(UUID merchantId, String idempotencyKey, CreatePaymentRequest request) {
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            Optional<Payment> existing = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
+            if (existing.isPresent()) {
+                validateIdempotencyAmountMatch(merchantId, idempotencyKey, request, existing.get());
+                return new PaymentInitResult(existing.get(), null, null, true);
+            }
+        }
+
+        Order order = orderService.getOrderEntityForUpdate(merchantId, request.getOrderId());
+
+        if (order.getStatus() == OrderStatus.PAID) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Order has already been paid");
+        }
+
+        if (paymentRepository.existsByOrderIdAndStatusIn(order.getId(), ACTIVE_OR_COMPLETED_PAYMENT_STATUSES)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Order already has an active or completed payment");
+        }
+
+        order.setStatus(OrderStatus.ATTEMPTED);
+        orderRepository.save(order);
+
+        Payment payment = Payment.builder()
+                .orderId(order.getId())
+                .merchantId(merchantId)
+                .amount(order.getAmount())
+                .currency(order.getCurrency())
+                .status(PaymentStatus.CREATED)
+                .method(request.getMethod())
+                .idempotencyKey(idempotencyKey)
+                .provider(paymentProvider.getProviderName())
+                .build();
+        try {
+            payment = paymentRepository.save(payment);
+        } catch (DataIntegrityViolationException e) {
+            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+                Optional<Payment> existing = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
+                if (existing.isPresent()) {
+                    return new PaymentInitResult(existing.get(), order, null, true);
+                }
+            }
+            throw e;
+        }
+        recordEvent(payment, null, PaymentStatus.CREATED, "Payment record initialized");
+
+        transitionPaymentStatus(payment, PaymentStatus.PROCESSING, "Initiating payment with gateway provider");
+        payment = paymentRepository.save(payment);
+
+        Map<String, Object> notesMap = request.getNotes();
+        if (notesMap == null && order.getNotes() != null && !order.getNotes().isBlank()) {
+            try {
+                notesMap = objectMapper.readValue(order.getNotes(), new TypeReference<Map<String, Object>>() {});
+            } catch (Exception ignored) {
+            }
+        }
+
+        return new PaymentInitResult(payment, order, notesMap, false);
+    }
+
+    private Payment applyDirectProviderOutcomeInTx(UUID paymentId, UUID orderId, ProviderResponse providerResponse) {
+        Payment payment = paymentRepository.findByIdForUpdate(paymentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+
+        payment.setProviderPaymentId(providerResponse.getProviderPaymentId());
+        if (providerResponse.getProviderName() != null) {
+            payment.setProvider(providerResponse.getProviderName());
+        }
+        if (providerResponse.getUpiReferenceId() != null) {
+            payment.setUpiReferenceId(providerResponse.getUpiReferenceId());
+        }
+        if (providerResponse.getVpa() != null) {
+            payment.setVpa(providerResponse.getVpa());
+        }
+
+        if (providerResponse.getStatus() == PaymentStatus.PENDING) {
+            transitionPaymentStatus(payment, PaymentStatus.PENDING, "Payment pending provider completion");
+        } else if (providerResponse.isSuccess()) {
+            transitionPaymentStatus(payment, PaymentStatus.SUCCESS, "Payment authorized by provider");
+            Order order = orderRepository.findById(orderId).orElse(null);
+            if (order != null && order.getStatus() != OrderStatus.PAID) {
+                order.setStatus(OrderStatus.PAID);
+                orderRepository.save(order);
+            }
+            if (ledgerService != null) {
+                ledgerService.recordPaymentSuccess(payment, null);
+            }
+        } else {
+            payment.setErrorCode(providerResponse.getErrorCode());
+            payment.setErrorDescription(providerResponse.getErrorDescription());
+            transitionPaymentStatus(payment, PaymentStatus.FAILED, "Payment declined or failed at provider");
+        }
+
+        payment.setUpdatedAt(Instant.now());
+        return paymentRepository.save(payment);
+    }
+
+    private void validateIdempotencyAmountMatch(UUID merchantId, String idempotencyKey, CreatePaymentRequest request, Payment existing) {
+        if (request != null && request.getOrderId() != null) {
+            try {
+                Order order = orderService.getOrderEntity(merchantId, request.getOrderId());
+                if (order != null && !existing.getAmount().equals(order.getAmount())) {
+                    throw new com.thirdprd.payment.common.exception.IdempotencyConflictException(idempotencyKey);
+                }
+            } catch (com.thirdprd.payment.common.exception.IdempotencyConflictException ice) {
+                throw ice;
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<PaymentResponse> findByIdempotencyKey(UUID merchantId, String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return Optional.empty();
+        }
+        return paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey)
+                .map(this::mapToResponse);
+    }
+
+    private <T> T executeInTx(java.util.function.Supplier<T> action) {
+        if (transactionTemplate != null) {
+            return transactionTemplate.execute(status -> action.get());
+        }
+        return action.get();
+    }
+
     @Transactional(readOnly = true)
     public PaymentResponse getPayment(UUID merchantId, UUID paymentId) {
         Payment payment = paymentRepository.findByIdAndMerchantId(paymentId, merchantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
         return mapToResponse(payment);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PaymentResponse> getPaymentsForMerchant(UUID merchantId) {
+        return paymentRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId).stream()
+                .map(this::mapToResponse)
+                .toList();
     }
 
     @Transactional
@@ -272,7 +350,7 @@ public class PaymentService {
 
     @Transactional
     public Payment processProviderStatusUpdate(String providerPaymentId, PaymentStatus targetStatus, String errorCode, String errorDescription, String reason, Long payloadAmount, String payloadCurrency) {
-        Payment payment = paymentRepository.findByProviderPaymentId(providerPaymentId)
+        Payment resolvedPayment = paymentRepository.findByProviderPaymentId(providerPaymentId)
                 .or(() -> paymentRepository.findByUpiReferenceId(providerPaymentId))
                 .or(() -> paymentRepository.findByRazorpayOrderId(providerPaymentId))
                 .or(() -> {
@@ -283,6 +361,9 @@ public class PaymentService {
                     }
                 })
                 .orElseThrow(() -> new ResourceNotFoundException("Payment with identifier", providerPaymentId));
+
+        Payment payment = paymentRepository.findByIdForUpdate(resolvedPayment.getId())
+                .orElse(resolvedPayment);
 
         PaymentStatus effectiveTargetStatus = targetStatus;
         String effectiveErrorCode = errorCode;
@@ -349,10 +430,19 @@ public class PaymentService {
         PaymentStatus currentStatus = payment.getStatus();
         stateMachine.validateTransition(currentStatus, targetStatus);
         payment.setStatus(targetStatus);
-        recordEvent(payment.getId(), currentStatus, targetStatus, reason);
+        recordEvent(payment, currentStatus, targetStatus, reason);
     }
 
     private void recordEvent(UUID paymentId, PaymentStatus fromStatus, PaymentStatus toStatus, String reason) {
+        Payment payment = paymentId != null ? paymentRepository.findById(paymentId).orElse(null) : null;
+        recordEvent(payment, paymentId, fromStatus, toStatus, reason);
+    }
+
+    private void recordEvent(Payment payment, PaymentStatus fromStatus, PaymentStatus toStatus, String reason) {
+        recordEvent(payment, payment != null ? payment.getId() : null, fromStatus, toStatus, reason);
+    }
+
+    private void recordEvent(Payment payment, UUID paymentId, PaymentStatus fromStatus, PaymentStatus toStatus, String reason) {
         PaymentEvent event = PaymentEvent.builder()
                 .paymentId(paymentId)
                 .fromStatus(fromStatus)
@@ -361,19 +451,16 @@ public class PaymentService {
                 .build();
         paymentEventRepository.save(event);
 
-        if (eventPublisher != null && paymentId != null) {
-            Payment payment = paymentRepository.findById(paymentId).orElse(null);
-            if (payment != null) {
-                if (toStatus == PaymentStatus.CREATED) {
-                    eventPublisher.publishPaymentCreated(new PaymentCreatedEvent(
-                            payment.getId(), payment.getOrderId(), payment.getMerchantId(), payment.getAmount(), payment.getCurrency()));
-                } else if (toStatus == PaymentStatus.SUCCESS) {
-                    eventPublisher.publishPaymentSucceeded(new PaymentSucceededEvent(
-                            payment.getId(), payment.getOrderId(), payment.getMerchantId(), payment.getProviderPaymentId()));
-                } else if (toStatus == PaymentStatus.FAILED) {
-                    eventPublisher.publishPaymentFailed(new PaymentFailedEvent(
-                            payment.getId(), payment.getOrderId(), payment.getMerchantId(), payment.getErrorCode(), payment.getErrorDescription()));
-                }
+        if (eventPublisher != null && payment != null) {
+            if (toStatus == PaymentStatus.CREATED) {
+                eventPublisher.publishPaymentCreated(new PaymentCreatedEvent(
+                        payment.getId(), payment.getOrderId(), payment.getMerchantId(), payment.getAmount(), payment.getCurrency()));
+            } else if (toStatus == PaymentStatus.SUCCESS) {
+                eventPublisher.publishPaymentSucceeded(new PaymentSucceededEvent(
+                        payment.getId(), payment.getOrderId(), payment.getMerchantId(), payment.getProviderPaymentId()));
+            } else if (toStatus == PaymentStatus.FAILED) {
+                eventPublisher.publishPaymentFailed(new PaymentFailedEvent(
+                        payment.getId(), payment.getOrderId(), payment.getMerchantId(), payment.getErrorCode(), payment.getErrorDescription()));
             }
         }
     }

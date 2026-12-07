@@ -58,8 +58,20 @@ public class OrderService {
         return mapToResponse(order);
     }
 
+    @Transactional(readOnly = true)
+    public java.util.List<OrderResponse> getOrdersForMerchant(UUID merchantId) {
+        return orderRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId).stream()
+                .map(this::mapToResponse)
+                .toList();
+    }
+
     public Order getOrderEntity(UUID merchantId, UUID orderId) {
         return orderRepository.findByIdAndMerchantId(orderId, merchantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order", orderId));
+    }
+
+    public Order getOrderEntityForUpdate(UUID merchantId, UUID orderId) {
+        return orderRepository.findByIdAndMerchantIdForUpdate(orderId, merchantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order", orderId));
     }
 

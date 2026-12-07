@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
-import { getNetbankingBanks, createPayment } from '../../../../lib/api';
-import { ArrowLeft, Search, ChevronRight, Building2, ShieldCheck, CheckCircle2 } from 'lucide-react';
+import { getNetbankingBanks, createDemoOrder, getOrder, createPayment, clearAttemptIdempotencyKey } from '../../../../lib/api';
+import { ArrowLeft, Search, ChevronRight, Building2, ShieldCheck, CheckCircle2, AlertCircle } from 'lucide-react';
 import { FastPayLogo } from '../../../../components/ui/FastPayLogo';
 
 
@@ -26,7 +26,27 @@ export default function NetbankingPage() {
   const [searchText, setSearchText] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string>('');
   const [selectedBank, setSelectedBank] = useState<Bank | null>(null);
+
+  useEffect(() => {
+    if (orderId === 'demo') {
+      createDemoOrder()
+        .then((ord) => {
+          sessionStorage.setItem(`order_amount_${ord.id}`, String(ord.amount));
+          router.replace(`/checkout/${ord.id}/netbanking`);
+        })
+        .catch((err) => setSubmitError(err?.message || 'Unable to initialize checkout order.'));
+    } else if (orderId) {
+      getOrder(orderId)
+        .then((ord) => {
+          if (ord?.amount) {
+            sessionStorage.setItem(`order_amount_${orderId}`, String(ord.amount));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [orderId, router]);
 
   useEffect(() => {
     getNetbankingBanks()
@@ -66,8 +86,10 @@ export default function NetbankingPage() {
   };
 
   const handleSelectBank = async (bank: Bank) => {
+    if (orderId === 'demo') return;
     setSelectedBank(bank);
     setSubmitting(true);
+    setSubmitError('');
     let amountToPay = 700000;
     if (typeof window !== 'undefined') {
       const storedAmt = sessionStorage.getItem(`order_amount_${orderId}`);
@@ -77,29 +99,21 @@ export default function NetbankingPage() {
       }
     }
     try {
-      const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
-      const pay = await createPayment(targetOrderId, 'NETBANKING', { bank: bank.code, amount: amountToPay, confirm: true });
+      const pay = await createPayment(orderId, 'NETBANKING', { bank: bank.code, amount: amountToPay, confirm: true });
       if (typeof window !== 'undefined') {
         sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(pay));
         sessionStorage.setItem(`payment_${pay.id}`, JSON.stringify(pay));
       }
-      router.push(`/checkout/${orderId}/processing?method=NETBANKING&bank=${bank.code}&paymentId=${pay.id}`);
-    } catch (err: any) {
-      console.warn('Netbanking payment creation fallback:', err);
-      const fallbackPay = {
-        id: `pay_nb_${Date.now()}`,
-        orderId,
-        merchantId: '11111111-1111-1111-1111-111111111111',
-        amount: amountToPay,
-        currency: 'INR',
-        status: 'PROCESSING',
-        method: 'NETBANKING',
-      };
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(fallbackPay));
-        sessionStorage.setItem(`payment_${fallbackPay.id}`, JSON.stringify(fallbackPay));
+      if (pay.status === 'SUCCESS') {
+        router.push(`/checkout/${orderId}/success?paymentId=${pay.id}`);
+      } else if (pay.status === 'FAILED') {
+        clearAttemptIdempotencyKey(orderId, 'NETBANKING');
+        router.push(`/checkout/${orderId}/failed?paymentId=${pay.id}&code=${pay.errorCode || ''}&desc=${encodeURIComponent(pay.errorDescription || '')}`);
+      } else {
+        router.push(`/checkout/${orderId}/processing?method=NETBANKING&bank=${bank.code}&paymentId=${pay.id}`);
       }
-      router.push(`/checkout/${orderId}/processing?method=NETBANKING&bank=${bank.code}&paymentId=${fallbackPay.id}`);
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Netbanking payment could not be initiated. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -119,6 +133,12 @@ export default function NetbankingPage() {
       </header>
 
       <main className="max-w-xl mx-auto w-full px-5 py-6 flex-1 flex flex-col">
+        {submitError && (
+          <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-medium flex items-center space-x-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{submitError}</span>
+          </div>
+        )}
         {/* SEARCH CONTAINER */}
         <div className="relative mb-6">
           <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">

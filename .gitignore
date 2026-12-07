@@ -2,15 +2,33 @@
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+customer-frontend/node_modules/
+customer-frontend/.next/
+customer-frontend/out/
+merchant-frontend/node_modules/
+merchant-frontend/.next/
+merchant-frontend/out/
 node_modules/
 .next/
 out/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+!.env.example
 
 # Maven / Java
 target/
 *.class
 *.jar
 *.war
+*.log
+
+# Testing & Coverage
+coverage/
+playwright-report/
+test-results/
 
 # OS & IDE
 .DS_Store

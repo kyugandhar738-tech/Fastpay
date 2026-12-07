@@ -12,12 +12,14 @@ import com.thirdprd.payment.provider.dto.*;
 import com.thirdprd.payment.provider.entity.ProviderHealth;
 import com.thirdprd.payment.provider.entity.ProviderHealth.HealthStatus;
 import com.thirdprd.payment.provider.event.ProviderFailoverEvent;
+import com.thirdprd.payment.provider.health.ProviderHealthEngine;
 import com.thirdprd.payment.provider.repository.ProviderHealthRepository;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
@@ -43,6 +45,9 @@ public class ProviderRouter implements PaymentProvider {
     private final RazorpayConfig razorpayConfig;
     private final ProviderHealthRepository healthRepository;
     private final ApplicationEventPublisher eventPublisher;
+
+    @Autowired(required = false)
+    private ProviderHealthEngine healthEngine;
 
     private final Map<String, CircuitBreaker> circuitBreakers = new HashMap<>();
     private final Map<String, Retry> retries = new HashMap<>();
@@ -116,22 +121,48 @@ public class ProviderRouter implements PaymentProvider {
         CircuitBreaker cb = circuitBreakers.get(selected.getProviderName());
         Retry retry = retries.get(selected.getProviderName());
 
+        long primaryStartMs = System.currentTimeMillis();
         try {
+            ProviderResponse response;
             if (cb == null) {
-                return retry != null ? retry.executeSupplier(() -> selected.createPayment(request)) : selected.createPayment(request);
+                response = retry != null ? retry.executeSupplier(() -> selected.createPayment(request)) : selected.createPayment(request);
+            } else {
+                response = cb.executeSupplier(() -> retry != null ? retry.executeSupplier(() -> selected.createPayment(request)) : selected.createPayment(request));
             }
-            return cb.executeSupplier(() -> retry != null ? retry.executeSupplier(() -> selected.createPayment(request)) : selected.createPayment(request));
+            recordHealthTelemetry(selected.getProviderName(), primaryStartMs, response != null && response.isSuccess(), false);
+            return response;
         } catch (Exception e) {
+            boolean timedOut = e.getMessage() != null && e.getMessage().toLowerCase().contains("timeout");
+            recordHealthTelemetry(selected.getProviderName(), primaryStartMs, false, timedOut);
             log.warn("Primary provider {} call failed ({}), attempting failover...", selected.getProviderName(), e.getMessage());
             emitFailoverEvent(selected.getProviderName(), getFallbackProviderName(selected.getProviderName()), e.getMessage());
 
             PaymentProvider fallback = getFallbackProvider(selected.getProviderName());
             if (fallback != null && isProviderAvailable(fallback.getProviderName())) {
                 CircuitBreaker fallbackCb = circuitBreakers.get(fallback.getProviderName());
-                return fallbackCb.executeSupplier(() -> fallback.createPayment(request));
+                long fallbackStartMs = System.currentTimeMillis();
+                try {
+                    ProviderResponse fallbackResp = fallbackCb != null
+                            ? fallbackCb.executeSupplier(() -> fallback.createPayment(request))
+                            : fallback.createPayment(request);
+                    recordHealthTelemetry(fallback.getProviderName(), fallbackStartMs, fallbackResp != null && fallbackResp.isSuccess(), false);
+                    return fallbackResp;
+                } catch (Exception fe) {
+                    boolean fallbackTimedOut = fe.getMessage() != null && fe.getMessage().toLowerCase().contains("timeout");
+                    recordHealthTelemetry(fallback.getProviderName(), fallbackStartMs, false, fallbackTimedOut);
+                    throw new BusinessException(ErrorCode.PAYMENT_FAILED, "Provider call failed and fallback failed: " + fe.getMessage());
+                }
             }
             throw new BusinessException(ErrorCode.PAYMENT_FAILED, "Provider call failed and fallback unavailable: " + e.getMessage());
         }
+    }
+
+    private void recordHealthTelemetry(String providerName, long startMs, boolean success, boolean timeout) {
+        if (healthEngine == null || providerName == null) {
+            return;
+        }
+        int latencyMs = (int) Math.max(0L, System.currentTimeMillis() - startMs);
+        healthEngine.recordOutcome(providerName.toUpperCase(), latencyMs, success, timeout);
     }
 
     public PaymentProvider selectHealthyProvider() {

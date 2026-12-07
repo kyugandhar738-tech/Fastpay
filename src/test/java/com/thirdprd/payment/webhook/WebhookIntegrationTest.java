@@ -264,4 +264,16 @@ class WebhookIntegrationTest {
         Payment p = paymentRepository.findByProviderPaymentId(providerPaymentId).orElseThrow();
         assertNotEquals(PaymentStatus.SUCCESS, p.getStatus());
     }
+
+    @Test
+    void testDeterministicDeduplicationOnRazorpayWebhookReplay() {
+        String rzpPayload = "{\"event\":\"payment.captured\",\"payload\":{\"payment\":{\"entity\":{\"id\":\"pay_rzp_dedup_001\",\"order_id\":\"order_rzp_dedup_001\",\"amount\":50000,\"currency\":\"INR\",\"status\":\"captured\"}}}}";
+        String sig = signatureVerifier.calculateSignature(rzpPayload, null);
+
+        WebhookService.WebhookIngestionResult first = webhookService.ingestWebhook("RAZORPAY", sig, null, rzpPayload);
+        WebhookService.WebhookIngestionResult replay = webhookService.ingestWebhook("RAZORPAY", sig, null, rzpPayload);
+
+        assertEquals(WebhookService.WebhookIngestionResult.SUCCESS, first);
+        assertEquals(WebhookService.WebhookIngestionResult.DUPLICATE_ALREADY_PROCESSED, replay);
+    }
 }

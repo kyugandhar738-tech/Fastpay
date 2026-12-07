@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Download, ChevronDown, ChevronLeft, ChevronRight, ChevronRightIcon } from 'lucide-react';
-import { API_BASE_URL } from '../../lib/api';
+import { merchantFetch } from '../../lib/api';
 
 export default function AuditLogsPage() {
   const [dateRange, setDateRange] = useState('Last 7 Days');
@@ -14,10 +14,7 @@ export default function AuditLogsPage() {
   useEffect(() => {
     async function fetchLogs() {
       try {
-        const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-        const res = await fetch(`${API_BASE_URL}/api/v1/merchant/logs`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await merchantFetch('/api/v1/merchant/logs');
         const data = await res.json();
         if (data.data) {
           setLogs(data.data);

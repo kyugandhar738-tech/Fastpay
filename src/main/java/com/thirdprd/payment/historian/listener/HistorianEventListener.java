@@ -12,12 +12,16 @@ import com.thirdprd.payment.webhook.event.WebhookReceivedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -29,13 +33,25 @@ public class HistorianEventListener {
     private final HistorianWebhookEventRepository webhookEventRepository;
     private final HistorianPaymentEventRepository paymentEventRepository;
 
+    @Autowired(required = false)
+    private Environment environment;
+
     public HistorianEventListener(HistorianWebhookEventRepository webhookEventRepository,
                                   HistorianPaymentEventRepository paymentEventRepository) {
         this.webhookEventRepository = webhookEventRepository;
         this.paymentEventRepository = paymentEventRepository;
     }
 
-    @RabbitListener(queues = RabbitMQConfig.WEBHOOK_EVENTS_QUEUE, autoStartup = "${spring.rabbitmq.listener.auto-startup:true}")
+    private boolean isLocalSpringFallbackActive() {
+        if (environment == null) {
+            return true;
+        }
+        boolean autoStartup = Boolean.parseBoolean(
+                environment.getProperty("spring.rabbitmq.listener.simple.auto-startup", "true"));
+        return !autoStartup || environment.acceptsProfiles(Profiles.of("test"));
+    }
+
+    @RabbitListener(queues = RabbitMQConfig.WEBHOOK_HISTORIAN_QUEUE, autoStartup = "${spring.rabbitmq.listener.simple.auto-startup:true}")
     @Transactional(transactionManager = "mysqlTransactionManager")
     public void handleWebhookEventFromRabbit(WebhookReceivedEvent event) {
         log.info("Historian: Consuming WebhookReceivedEvent from RabbitMQ for event ID: {}", event.getWebhookEventId());
@@ -45,11 +61,14 @@ public class HistorianEventListener {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     @Transactional(transactionManager = "mysqlTransactionManager", propagation = Propagation.REQUIRES_NEW)
     public void handleWebhookEventFromSpring(WebhookReceivedEvent event) {
+        if (!isLocalSpringFallbackActive()) {
+            return;
+        }
         log.info("Historian: Processing WebhookReceivedEvent from local event bus for event ID: {}", event.getWebhookEventId());
         saveWebhookEventToMysql(event);
     }
 
-    @RabbitListener(queues = RabbitMQConfig.PAYMENT_EVENTS_QUEUE, autoStartup = "${spring.rabbitmq.listener.auto-startup:true}")
+    @RabbitListener(queues = RabbitMQConfig.PAYMENT_HISTORIAN_QUEUE, autoStartup = "${spring.rabbitmq.listener.simple.auto-startup:true}")
     @Transactional(transactionManager = "mysqlTransactionManager")
     public void handlePaymentEventFromRabbit(Object event) {
         if (event instanceof PaymentSucceededEvent succeeded) {
@@ -64,12 +83,18 @@ public class HistorianEventListener {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     @Transactional(transactionManager = "mysqlTransactionManager", propagation = Propagation.REQUIRES_NEW)
     public void handlePaymentSucceededFromSpring(PaymentSucceededEvent event) {
+        if (!isLocalSpringFallbackActive()) {
+            return;
+        }
         savePaymentEventToMysql(event.getPaymentId().toString(), "PROCESSING", "SUCCEEDED", "Payment captured successfully");
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     @Transactional(transactionManager = "mysqlTransactionManager", propagation = Propagation.REQUIRES_NEW)
     public void handlePaymentFailedFromSpring(PaymentFailedEvent event) {
+        if (!isLocalSpringFallbackActive()) {
+            return;
+        }
         savePaymentEventToMysql(event.getPaymentId().toString(), "PROCESSING", "FAILED", event.getReason());
     }
 
@@ -107,8 +132,13 @@ public class HistorianEventListener {
     }
 
     private void savePaymentEventToMysql(String paymentId, String fromStatus, String toStatus, String reason) {
+        String deterministicId = UUID.nameUUIDFromBytes(
+                (paymentId + ":" + toStatus).getBytes(StandardCharsets.UTF_8)).toString();
+        if (paymentEventRepository.findById(deterministicId).isPresent()) {
+            return;
+        }
         HistorianPaymentEvent entity = HistorianPaymentEvent.builder()
-                .id(UUID.randomUUID().toString())
+                .id(deterministicId)
                 .paymentId(paymentId)
                 .fromStatus(fromStatus)
                 .toStatus(toStatus)

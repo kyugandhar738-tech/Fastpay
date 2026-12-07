@@ -1,34 +1,58 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Plus,
   Copy,
   Check,
   AlertTriangle,
-  Eye,
-  EyeOff,
-  RefreshCw,
-  Edit2,
-  Trash2,
-  ArrowRight,
+  AlertCircle,
   X,
-  CheckCircle2
+  CheckCircle2,
+  RefreshCw,
 } from 'lucide-react';
+import { merchantFetch, parseJsonSafely } from '../../../lib/api';
+
+interface ApiKeyRow {
+  id: string;
+  keyId: string;
+  isTestMode: boolean;
+  createdAt: string;
+  revokedAt?: string | null;
+}
 
 export default function ApiKeysPage() {
   const [activeTab, setActiveTab] = useState<'live' | 'test'>('test');
-  const [showSecret, setShowSecret] = useState(false);
+  const [keys, setKeys] = useState<ApiKeyRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Generate modal states
   const [showGenerateModal, setShowGenerateModal] = useState(false);
-  const [newKeyName, setNewKeyName] = useState('');
   const [newKeyEnv, setNewKeyEnv] = useState<'live' | 'test'>('test');
-  const [generatedKeyResult, setGeneratedKeyResult] = useState<any | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [generatedKeyResult, setGeneratedKeyResult] = useState<{ keyId: string; secret: string } | null>(null);
 
-  const publishableKey = activeTab === 'test' ? 'fp_test_••••••8392' : 'fp_live_••••••8392';
-  const secretKey = activeTab === 'test' ? 'fp_test_secret_••••••8392' : 'fp_live_secret_••••••8392';
+  const fetchKeys = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await merchantFetch('/api/v1/merchant/api-keys');
+      const json = await parseJsonSafely<ApiKeyRow[]>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || `Failed to load API keys (HTTP ${res.status})`);
+      }
+      setKeys(json.data || []);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to fetch merchant API keys');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchKeys();
+  }, []);
 
   const handleCopy = (keyStr: string, name: string) => {
     navigator.clipboard.writeText(keyStr);
@@ -36,36 +60,67 @@ export default function ApiKeysPage() {
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  const handleGenerateKeySubmit = (e: React.FormEvent) => {
+  const handleGenerateKeySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const mockKeyId = `fp_${newKeyEnv}_${Math.random().toString(36).substring(2, 10)}`;
-    const mockSecret = `fp_secret_${Math.random().toString(36).substring(2, 18)}`;
-    setGeneratedKeyResult({ id: mockKeyId, secret: mockSecret, name: newKeyName || 'Primary API Key' });
-    setShowGenerateModal(false);
+    setCreating(true);
+    setError('');
+    try {
+      const res = await merchantFetch('/api/v1/merchant/api-keys', {
+        method: 'POST',
+        body: JSON.stringify({ isTestMode: newKeyEnv === 'test' }),
+      });
+      const json = await parseJsonSafely<{ keyId: string; secret: string }>(res);
+      if (!res.ok || !json?.success || !json.data) {
+        throw new Error(json?.error?.message || `Failed to generate API key (HTTP ${res.status})`);
+      }
+      setGeneratedKeyResult({ keyId: json.data.keyId, secret: json.data.secret });
+      setShowGenerateModal(false);
+      await fetchKeys();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to generate API key');
+    } finally {
+      setCreating(false);
+    }
   };
+
+  const filteredKeys = keys.filter((k) => (activeTab === 'test' ? k.isTestMode : !k.isTestMode));
 
   return (
     <div className="space-y-6 font-sans">
-      {/* PAGE HEADER */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 tracking-tight">API Keys</h1>
-          <p className="text-xs text-gray-500 mt-1">Manage credentials used to authenticate your applications with FastPay.</p>
+          <p className="text-xs text-gray-500 mt-1">Manage credentials used to authenticate your server integrations with FastPay.</p>
         </div>
 
-        <button
-          onClick={() => {
-            setNewKeyEnv(activeTab);
-            setShowGenerateModal(true);
-          }}
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors flex items-center space-x-1.5"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Generate New Key</span>
-        </button>
+        <div className="flex items-center space-x-2">
+          <button
+            onClick={fetchKeys}
+            className="px-3.5 py-2 border border-gray-200 rounded-xl text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 flex items-center space-x-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+          <button
+            onClick={() => {
+              setNewKeyEnv(activeTab);
+              setShowGenerateModal(true);
+            }}
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors flex items-center space-x-1.5"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Generate New Key</span>
+          </button>
+        </div>
       </div>
 
-      {/* RED SECURITY WARNING ALERT BOX */}
+      {error && (
+        <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-medium flex items-center space-x-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
       <div className="p-4 bg-red-50/70 border border-red-200 rounded-xl flex items-start space-x-3 text-xs text-red-900 shadow-2xs">
         <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
         <div className="space-y-0.5">
@@ -73,115 +128,82 @@ export default function ApiKeysPage() {
             {activeTab === 'live' ? 'Live keys can process real payments. Keep them secure.' : 'Security Warning: Never share your secret key'}
           </p>
           <p className="text-red-700 leading-relaxed">
-            {activeTab === 'live'
-              ? 'Your live secret keys carry full privileges to charge real bank accounts. Store them in encrypted environment variables.'
-              : 'Test keys are used for development and sandbox testing. FastPay staff will never ask for your secret key.'}
+            Secrets are hashed with BCrypt at rest on the server and displayed only once when generated.
           </p>
         </div>
       </div>
 
-      {/* TABS NAVIGATION (LIVE KEYS / TEST KEYS) */}
       <div className="border-b border-gray-200 flex items-center space-x-6 text-xs font-bold">
         <button
           onClick={() => setActiveTab('live')}
-          className={`pb-3 transition-colors ${
-            activeTab === 'live'
-              ? 'text-blue-600 border-b-2 border-blue-600'
-              : 'text-gray-500 hover:text-gray-900'
-          }`}
+          className={`pb-3 transition-colors ${activeTab === 'live' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 hover:text-gray-900'}`}
         >
           LIVE KEYS
         </button>
         <button
           onClick={() => setActiveTab('test')}
-          className={`pb-3 transition-colors ${
-            activeTab === 'test'
-              ? 'text-blue-600 border-b-2 border-blue-600'
-              : 'text-gray-500 hover:text-gray-900'
-          }`}
+          className={`pb-3 transition-colors ${activeTab === 'test' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 hover:text-gray-900'}`}
         >
           TEST KEYS
         </button>
       </div>
 
-      {/* BOX 1: DEFAULT KEYS */}
-      <div className="p-6 bg-white border border-gray-200 rounded-xl shadow-2xs space-y-5">
-        <div className="flex items-start justify-between">
-          <div>
-            <div className="flex items-center space-x-2">
-              <h3 className="font-bold text-sm text-gray-900">
-                {activeTab === 'test' ? 'Default Test Keys' : 'Production Live Keys'}
-              </h3>
-              <span className="px-2 py-0.5 bg-gray-100 text-gray-600 font-bold text-[9px] uppercase tracking-wider rounded border border-gray-200">
-                SYSTEM
-              </span>
-            </div>
-            <p className="text-xs text-gray-500 mt-0.5">
-              {activeTab === 'test' ? 'Used for standard integrations in the test environment.' : 'Used for live production checkout authorization.'}
-            </p>
-          </div>
-
-          <button className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 flex items-center space-x-1.5 transition-colors">
-            <RefreshCw className="w-3.5 h-3.5 text-gray-500" />
-            <span>Roll Key</span>
-          </button>
-        </div>
-
-        {/* KEYS INPUT BOX GRID */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* PUBLISHABLE KEY SUB-BOX */}
-          <div className="p-4 bg-gray-50/60 border border-gray-200 rounded-xl space-y-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">PUBLISHABLE KEY</span>
-            <div className="flex items-center justify-between bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs font-mono text-gray-800">
-              <span className="truncate">{publishableKey}</span>
-              <button
-                onClick={() => handleCopy(publishableKey, 'pub')}
-                className="text-gray-400 hover:text-gray-700 ml-2"
-                title="Copy Publishable Key"
-              >
-                {copiedKey === 'pub' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          {/* SECRET KEY SUB-BOX */}
-          <div className="p-4 bg-gray-50/60 border border-gray-200 rounded-xl space-y-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">SECRET KEY</span>
-            <div className="flex items-center justify-between bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs font-mono text-gray-800">
-              <span className="truncate">
-                {showSecret ? secretKey : '••••••••••••••••••••••••••••••••••••'}
-              </span>
-              <div className="flex items-center space-x-2 ml-2">
-                <button
-                  onClick={() => setShowSecret(!showSecret)}
-                  className="text-xs font-bold text-gray-600 hover:text-gray-900 flex items-center space-x-1"
-                >
-                  {showSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>{showSecret ? 'Hide' : 'Reveal'}</span>
-                </button>
-                <button
-                  onClick={() => handleCopy(secretKey, 'sec')}
-                  className="text-gray-400 hover:text-gray-700"
-                  title="Copy Secret Key"
-                >
-                  {copiedKey === 'sec' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* FOOTER INFO LINE */}
-        <div className="flex items-center justify-between pt-2 text-xs text-gray-400">
-          <span>Created: Oct 12, 2023 • Last used: 2 minutes ago</span>
-          <a href="/developers/logs" className="text-blue-600 hover:underline font-semibold flex items-center space-x-1">
-            <span>View API logs</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </a>
-        </div>
+      <div className="bg-white border border-gray-200 rounded-xl shadow-2xs overflow-hidden">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-gray-50/80 text-gray-400 uppercase font-bold text-[10px] tracking-wider border-b border-gray-200">
+            <tr>
+              <th className="py-3 px-4">KEY ID</th>
+              <th className="py-3 px-4">ENVIRONMENT</th>
+              <th className="py-3 px-4">STATUS</th>
+              <th className="py-3 px-4">CREATED AT</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100 font-medium text-gray-700">
+            {loading ? (
+              <tr>
+                <td colSpan={4} className="py-8 text-center text-gray-400 text-xs">Loading API keys...</td>
+              </tr>
+            ) : filteredKeys.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="py-8 text-center text-gray-400 text-xs">
+                  No {activeTab} API keys generated yet. Click "Generate New Key" to create one.
+                </td>
+              </tr>
+            ) : (
+              filteredKeys.map((k) => (
+                <tr key={k.id} className="hover:bg-gray-50/60">
+                  <td className="py-3.5 px-4 font-mono font-bold text-gray-900 flex items-center space-x-2">
+                    <span>{k.keyId}</span>
+                    <button
+                      onClick={() => handleCopy(k.keyId, k.id)}
+                      className="text-gray-400 hover:text-gray-700"
+                      title="Copy Key ID"
+                    >
+                      {copiedKey === k.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    </button>
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <span className="px-2 py-0.5 bg-gray-100 text-gray-700 rounded text-[10px] font-bold">
+                      {k.isTestMode ? 'TEST' : 'LIVE'}
+                    </span>
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      k.revokedAt ? 'text-rose-700 bg-rose-50 border-rose-200' : 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                    }`}>
+                      {k.revokedAt ? 'REVOKED' : 'ACTIVE'}
+                    </span>
+                  </td>
+                  <td className="py-3.5 px-4 text-gray-500 text-[11px]">
+                    {k.createdAt ? new Date(k.createdAt).toLocaleString('en-IN') : '—'}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
       </div>
 
-      {/* GENERATE NEW KEY MODAL */}
       {showGenerateModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <form onSubmit={handleGenerateKeySubmit} className="bg-white border border-gray-200 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl p-6 space-y-5">
@@ -193,18 +215,6 @@ export default function ApiKeysPage() {
             </div>
 
             <div className="space-y-4 text-xs">
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Key Name</label>
-                <input
-                  type="text"
-                  value={newKeyName}
-                  onChange={(e) => setNewKeyName(e.target.value)}
-                  placeholder="e.g. Backend Production Server"
-                  className="w-full px-3.5 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-600"
-                  required
-                />
-              </div>
-
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Environment</label>
                 <div className="grid grid-cols-2 gap-2">
@@ -230,7 +240,7 @@ export default function ApiKeysPage() {
               </div>
 
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-[11px] leading-relaxed">
-                ⓘ Keep your secret key safe. Never store API credentials in publicly accessible repositories.
+                Keep your secret key safe. Use <code className="font-mono">Authorization: Basic base64(keyId:secret)</code> or <code className="font-mono">X-Api-Secret</code> on server requests.
               </div>
             </div>
 
@@ -244,16 +254,16 @@ export default function ApiKeysPage() {
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 bg-blue-600 text-white font-bold rounded-lg shadow-xs"
+                disabled={creating}
+                className="px-4 py-2 bg-blue-600 text-white font-bold rounded-lg shadow-xs disabled:opacity-60"
               >
-                Generate Key
+                {creating ? 'Generating...' : 'Generate Key'}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* GENERATED KEY SUCCESS DIALOG */}
       {generatedKeyResult && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white border border-gray-200 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl p-6 space-y-5">
@@ -266,9 +276,9 @@ export default function ApiKeysPage() {
               <div>
                 <span className="text-[10px] font-bold uppercase text-gray-400">KEY ID</span>
                 <div className="p-2.5 bg-gray-50 border border-gray-200 rounded-lg font-mono font-bold text-gray-900 mt-1 flex justify-between items-center">
-                  <span>{generatedKeyResult.id}</span>
-                  <button onClick={() => handleCopy(generatedKeyResult.id, 'gid')} className="text-blue-600 font-bold hover:underline">
-                    Copy Key ID
+                  <span className="truncate">{generatedKeyResult.keyId}</span>
+                  <button onClick={() => handleCopy(generatedKeyResult.keyId, 'gid')} className="text-blue-600 font-bold hover:underline ml-2">
+                    {copiedKey === 'gid' ? 'Copied' : 'Copy'}
                   </button>
                 </div>
               </div>
@@ -276,15 +286,15 @@ export default function ApiKeysPage() {
               <div>
                 <span className="text-[10px] font-bold uppercase text-gray-400">SECRET KEY</span>
                 <div className="p-2.5 bg-gray-50 border border-gray-200 rounded-lg font-mono font-bold text-gray-900 mt-1 flex justify-between items-center">
-                  <span>{generatedKeyResult.secret}</span>
-                  <button onClick={() => handleCopy(generatedKeyResult.secret, 'gsec')} className="text-blue-600 font-bold hover:underline">
-                    Copy Secret
+                  <span className="truncate">{generatedKeyResult.secret}</span>
+                  <button onClick={() => handleCopy(generatedKeyResult.secret, 'gsec')} className="text-blue-600 font-bold hover:underline ml-2">
+                    {copiedKey === 'gsec' ? 'Copied' : 'Copy'}
                   </button>
                 </div>
               </div>
 
               <p className="text-rose-600 font-bold text-[11px] pt-1">
-                ⚠️ This secret will only be shown once. Please copy and store it securely.
+                This secret will only be shown once. Please copy and store it securely.
               </p>
             </div>
 

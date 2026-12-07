@@ -46,7 +46,7 @@ public class OutboxRelayScheduler {
     @Scheduled(fixedDelayString = "${payment.outbox.relay-interval-ms:5000}")
     @Transactional
     public void relayPendingEvents() {
-        List<OutboxEvent> pending = outboxEventRepository.findTop50ByStatusOrderByCreatedAtAsc("PENDING");
+        List<OutboxEvent> pending = outboxEventRepository.lockTop50PendingEventsForUpdate();
         for (OutboxEvent event : pending) {
             dispatchSingle(event);
         }
@@ -54,8 +54,7 @@ public class OutboxRelayScheduler {
 
     @Transactional
     public void dispatchById(java.util.UUID outboxId) {
-        outboxEventRepository.findById(outboxId)
-                .filter(e -> "PENDING".equals(e.getStatus()))
+        outboxEventRepository.lockPendingEventByIdForUpdate(outboxId)
                 .ifPresent(this::dispatchSingle);
     }
 

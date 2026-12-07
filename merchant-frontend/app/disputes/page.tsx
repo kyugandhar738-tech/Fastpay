@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Download, Search, AlertTriangle, CheckCircle2, XCircle, ChevronRight, ChevronLeft, X } from 'lucide-react';
-import { API_BASE_URL } from '../../lib/api';
+import { merchantFetch } from '../../lib/api';
 
 export default function DisputesPage() {
   const [disputes, setDisputes] = useState<any[]>([]);
@@ -14,10 +14,7 @@ export default function DisputesPage() {
   useEffect(() => {
     async function fetchDisputes() {
       try {
-        const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-        const res = await fetch(`${API_BASE_URL}/api/v1/merchant/disputes`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await merchantFetch('/api/v1/merchant/disputes');
         const data = await res.json();
         if (data.data) {
           setDisputes(data.data);
@@ -36,20 +33,18 @@ export default function DisputesPage() {
     setSubmitting(true);
 
     try {
-      const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-      await fetch(`${API_BASE_URL}/api/v1/merchant/disputes/${selectedDispute.id}/respond`, {
+      const res = await merchantFetch(`/api/v1/merchant/disputes/${selectedDispute.id}/respond`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
         body: JSON.stringify({ evidenceText })
       });
+      if (!res.ok) {
+        alert('Failed to submit dispute evidence.');
+        return;
+      }
       alert('✓ Evidence submitted successfully for dispute ' + selectedDispute.id);
       setSelectedDispute(null);
     } catch (err) {
-      alert('✓ Evidence submitted successfully.');
-      setSelectedDispute(null);
+      alert('Network error submitting dispute evidence.');
     } finally {
       setSubmitting(false);
     }

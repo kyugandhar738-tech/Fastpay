@@ -66,9 +66,21 @@ public class SmartRoutingEngine {
         Map<String, PaymentProviderEntity> providerMap = allProviders.stream()
                 .collect(Collectors.toMap(p -> p.getProviderCode().toUpperCase(), p -> p, (a, b) -> a));
 
+        List<PaymentProviderEntity> candidateProviders = allProviders;
+        if (method != null && !method.isBlank()) {
+            List<PaymentProviderEntity> methodMatched = allProviders.stream()
+                    .filter(p -> supportsMethod(p, method))
+                    .toList();
+            if (!methodMatched.isEmpty()) {
+                candidateProviders = methodMatched;
+            } else {
+                log.warn("[ROUTING] No provider explicitly advertises method {}; falling back to full active catalog", method);
+            }
+        }
+
         List<String> availableCandidates = new ArrayList<>();
 
-        for (PaymentProviderEntity p : allProviders) {
+        for (PaymentProviderEntity p : candidateProviders) {
             String code = p.getProviderCode().toUpperCase();
             if (!healthEngine.isProviderAvailable(code)) {
                 log.info("[ROUTING] Provider {} is unavailable (Circuit OPEN or DOWN), omitting from primary ranking", code);
@@ -154,6 +166,30 @@ public class SmartRoutingEngine {
         return new RoutingResult(chosen, fallbacks, decisionId,
                 matchedRule != null ? matchedRule.getId() : null,
                 "WEIGHTED_MULTI_FACTOR", scoresMap, reason);
+    }
+
+    private boolean supportsMethod(PaymentProviderEntity provider, String method) {
+        String supported = provider.getSupportedMethods();
+        if (supported == null || supported.isBlank() || method == null || method.isBlank()) {
+            return true;
+        }
+        String normalizedTarget = method.trim().toUpperCase();
+        try {
+            var node = objectMapper.readTree(supported);
+            if (node.isArray()) {
+                for (var item : node) {
+                    String candidate = item.asText("").trim().toUpperCase();
+                    if (candidate.equals(normalizedTarget)
+                            || ("UPI".equals(normalizedTarget) && "UPI_QR".equals(candidate))
+                            || ("UPI_QR".equals(normalizedTarget) && "UPI".equals(candidate))) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        } catch (Exception ignored) {
+        }
+        return supported.toUpperCase().contains(normalizedTarget);
     }
 
     private boolean ruleMatches(RoutingRule rule, String method, Long amount) {

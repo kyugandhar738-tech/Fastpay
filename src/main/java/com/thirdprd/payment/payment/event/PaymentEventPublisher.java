@@ -68,6 +68,8 @@ public class PaymentEventPublisher {
 
     private void publishEventInternal(String routingKey, Object payload) {
         if (outboxEventRepository != null && objectMapper != null) {
+            boolean txActive = TransactionSynchronizationManager.isActualTransactionActive()
+                    && TransactionSynchronizationManager.isSynchronizationActive();
             try {
                 String json = objectMapper.writeValueAsString(payload);
                 OutboxEvent saved = outboxEventRepository.save(
@@ -75,8 +77,7 @@ public class PaymentEventPublisher {
                 UUID outboxId = saved.getId();
 
                 if (outboxRelayScheduler != null) {
-                    if (TransactionSynchronizationManager.isActualTransactionActive()
-                            && TransactionSynchronizationManager.isSynchronizationActive()) {
+                    if (txActive) {
                         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                             @Override
                             public void afterCommit() {
@@ -89,6 +90,9 @@ public class PaymentEventPublisher {
                 }
                 return;
             } catch (Exception outboxEx) {
+                if (txActive) {
+                    throw new IllegalStateException("Failed to enqueue outbox event inside active transaction for " + routingKey, outboxEx);
+                }
                 log.warn("[OUTBOX] Failed to enqueue outbox event for {}: {}", routingKey, outboxEx.getMessage());
             }
         }

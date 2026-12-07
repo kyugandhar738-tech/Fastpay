@@ -44,15 +44,19 @@ public class ExternalPaymentController {
             Authentication authentication,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKeyHeader,
             @RequestBody ExternalPaymentCreateRequest request) {
-        if (authentication != null && authentication.getPrincipal() instanceof UUID authMerchantId) {
-            if (request.getMerchantId() != null && !request.getMerchantId().equals(authMerchantId)) {
-                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(java.util.Map.of(
-                        "error", "FORBIDDEN",
-                        "message", "Cannot create payment for another merchant"
-                ));
-            }
-            request.setMerchantId(authMerchantId);
+        if (authentication == null || !(authentication.getPrincipal() instanceof UUID authMerchantId)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(java.util.Map.of(
+                    "error", "UNAUTHORIZED",
+                    "message", "Valid merchant authentication is required"
+            ));
         }
+        if (request.getMerchantId() != null && !request.getMerchantId().equals(authMerchantId)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(java.util.Map.of(
+                    "error", "FORBIDDEN",
+                    "message", "Cannot create payment for another merchant"
+            ));
+        }
+        request.setMerchantId(authMerchantId);
         return createExternalPayment(idempotencyKeyHeader, request);
     }
 

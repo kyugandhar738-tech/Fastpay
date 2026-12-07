@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Plus, Search, Download, Link2, X } from 'lucide-react';
-import { API_BASE_URL } from '../../lib/api';
+import { merchantFetch } from '../../lib/api';
 
 export default function PaymentLinksPage() {
   const [links, setLinks] = useState<any[]>([]);
@@ -15,10 +15,7 @@ export default function PaymentLinksPage() {
   useEffect(() => {
     async function fetchLinks() {
       try {
-        const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-        const res = await fetch(`${API_BASE_URL}/api/v1/merchant/links`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await merchantFetch('/api/v1/merchant/links');
         const data = await res.json();
         if (data.data) {
           setLinks(data.data);
@@ -36,13 +33,8 @@ export default function PaymentLinksPage() {
     setCreating(true);
 
     try {
-      const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-      const res = await fetch(`${API_BASE_URL}/api/v1/merchant/links`, {
+      const res = await merchantFetch('/api/v1/merchant/links', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
         body: JSON.stringify({
           amount: parseInt(amount, 10) * 100,
           description: description || 'Payment Link'
@@ -104,7 +96,21 @@ export default function PaymentLinksPage() {
               ) : (
                 links.map((link) => (
                   <tr key={link.id} className="hover:bg-gray-50/60 transition-colors">
-                    <td className="py-3.5 px-4 font-mono font-bold text-blue-600">{link.shortCode || link.id}</td>
+                    <td className="py-3.5 px-4 font-mono font-bold text-blue-600">
+                      <div className="flex items-center space-x-2">
+                        <span>{link.shortCode || link.id}</span>
+                        {link.shortCode && (
+                          <a
+                            href={`${process.env.NEXT_PUBLIC_CUSTOMER_URL || 'http://localhost:3000'}/pay/${link.shortCode}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[10px] px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100"
+                          >
+                            Open Pay Page ↗
+                          </a>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-3.5 px-4 font-bold text-gray-900">{link.description || 'FastPay Link'}</td>
                     <td className="py-3.5 px-4 font-extrabold text-gray-900">₹{(link.amount / 100).toFixed(2)}</td>
                     <td className="py-3.5 px-4">

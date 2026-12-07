@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.*;
@@ -50,6 +51,8 @@ public class PaymentOrchestrator {
     private com.thirdprd.payment.idempotency.service.IdempotencyLockService lockService;
     @Autowired(required = false)
     private com.thirdprd.payment.ledger.service.LedgerService ledgerService;
+    @Autowired(required = false)
+    private TransactionTemplate transactionTemplate;
 
     private final Map<String, PaymentProvider> providers = new ConcurrentHashMap<>();
 
@@ -72,7 +75,11 @@ public class PaymentOrchestrator {
         this.eventPublisher = eventPublisher;
 
         for (PaymentProvider p : providerList) {
-            this.providers.put(p.getProviderName().toUpperCase(), p);
+            String key = p.getProviderName().toUpperCase();
+            this.providers.put(key, p);
+            if ("UPI".equals(key)) {
+                this.providers.putIfAbsent("UPI_QR", p);
+            }
         }
     }
 
@@ -114,11 +121,7 @@ public class PaymentOrchestrator {
             ProviderResponse response = executeAttempt(payment, request, primaryProviderCode, attemptNum, false);
 
             if (response != null && response.isSuccess()) {
-                if (response.getStatus() == PaymentStatus.PENDING) {
-                    handlePending(payment, response);
-                } else {
-                    handleSuccess(payment, response);
-                }
+                applyProviderSuccessOrPending(payment, response);
                 return response;
             }
 
@@ -129,7 +132,7 @@ public class PaymentOrchestrator {
             if (isTimeoutOrUnknown) {
                 log.warn("[ORCHESTRATOR] Payment {} timed out / UNKNOWN on {}. Inquiring upstream status before deciding failover...",
                         payment.getId(), primaryProviderCode);
-                transitionPayment(payment, PaymentStatus.UNKNOWN, "Upstream timeout on " + primaryProviderCode);
+                executeInTxVoid(() -> transitionPaymentById(payment, PaymentStatus.UNKNOWN, "Upstream timeout on " + primaryProviderCode));
 
                 PaymentProvider primaryPsp = providers.get(primaryProviderCode.toUpperCase());
                 if (primaryPsp != null) {
@@ -188,12 +191,12 @@ public class PaymentOrchestrator {
                             payment.getId(), attemptNum, fallbackCode);
 
                     if (payment.getStatus() == PaymentStatus.UNKNOWN) {
-                        transitionPayment(payment, PaymentStatus.PROCESSING, "Controlled failover to " + fallbackCode);
+                        executeInTxVoid(() -> transitionPaymentById(payment, PaymentStatus.PROCESSING, "Controlled failover to " + fallbackCode));
                     }
 
                     ProviderResponse fallbackResp = executeAttempt(payment, request, fallbackCode, attemptNum, true);
                     if (fallbackResp != null && fallbackResp.isSuccess()) {
-                        handleSuccess(payment, fallbackResp);
+                        applyProviderSuccessOrPending(payment, fallbackResp);
                         return fallbackResp;
                     }
                 }
@@ -231,7 +234,7 @@ public class PaymentOrchestrator {
         String attemptId = "att_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         Instant startTime = Instant.now();
 
-        PaymentAttempt attempt = PaymentAttempt.builder()
+        PaymentAttempt attempt = executeInTx(() -> attemptRepository.save(PaymentAttempt.builder()
                 .attemptId(attemptId)
                 .paymentId(payment.getId())
                 .method(payment.getMethod() != null ? payment.getMethod() : "CARD")
@@ -241,19 +244,16 @@ public class PaymentOrchestrator {
                 .attemptNumber(attemptNum)
                 .isSafeFailover(isFailover)
                 .startedAt(startTime)
-                .build();
-        attemptRepository.save(attempt);
+                .build()));
 
         long startMs = System.currentTimeMillis();
         ProviderResponse response = null;
         boolean timeout = false;
 
-        if (request != null && request.getProviderIdempotencyKey() == null) {
-            request.setProviderIdempotencyKey(payment.getId() + "_att_" + attemptNum);
-        }
+        PaymentRequest attemptRequest = buildAttemptRequest(request, payment.getId(), attemptNum);
 
         try {
-            response = provider.createPayment(request);
+            response = provider.createPayment(attemptRequest);
             int latency = (int) (System.currentTimeMillis() - startMs);
 
             attempt.setLatencyMs(latency);
@@ -295,68 +295,184 @@ public class PaymentOrchestrator {
                     .build();
         }
 
-        attemptRepository.save(attempt);
+        final PaymentAttempt finalizedAttempt = attempt;
+        executeInTxVoid(() -> attemptRepository.save(finalizedAttempt));
         return response;
     }
 
+    private PaymentRequest buildAttemptRequest(PaymentRequest source, UUID paymentId, int attemptNum) {
+        if (source == null) {
+            return null;
+        }
+        return PaymentRequest.builder()
+                .paymentId(source.getPaymentId())
+                .orderId(source.getOrderId())
+                .merchantId(source.getMerchantId())
+                .amount(source.getAmount())
+                .currency(source.getCurrency())
+                .method(source.getMethod())
+                .vpa(source.getVpa())
+                .upiFlow(source.getUpiFlow())
+                .providerIdempotencyKey(paymentId + "_att_" + attemptNum)
+                .notes(source.getNotes())
+                .build();
+    }
+
+    private void applyProviderSuccessOrPending(Payment payment, ProviderResponse response) {
+        if (response.getStatus() == PaymentStatus.PENDING) {
+            handlePending(payment, response);
+        } else {
+            handleSuccess(payment, response);
+        }
+    }
+
     private void handleSuccess(Payment payment, ProviderResponse response) {
-        payment.setProvider(response.getProviderName());
-        payment.setProviderPaymentId(response.getProviderPaymentId());
-        if (response.getUpiReferenceId() != null) payment.setUpiReferenceId(response.getUpiReferenceId());
-        if (response.getVpa() != null) payment.setVpa(response.getVpa());
+        executeInTxVoid(() -> {
+            Payment target = lockAndLoadLatest(payment);
+            if (isTerminalStatus(target.getStatus())) {
+                log.warn("[ORCHESTRATOR] Payment {} already in terminal state {}; skipping handleSuccess", target.getId(), target.getStatus());
+                syncCallerPayment(payment, target);
+                return;
+            }
 
-        transitionPayment(payment, PaymentStatus.SUCCESS, "Payment authorized by provider " + response.getProviderName());
+            target.setProvider(response.getProviderName());
+            target.setProviderPaymentId(response.getProviderPaymentId());
+            if (response.getUpiReferenceId() != null) target.setUpiReferenceId(response.getUpiReferenceId());
+            if (response.getVpa() != null) target.setVpa(response.getVpa());
 
-        Order order = orderRepository.findById(payment.getOrderId()).orElse(null);
-        if (order != null && order.getStatus() != OrderStatus.PAID) {
-            order.setStatus(OrderStatus.PAID);
-            orderRepository.save(order);
-        }
+            transitionPayment(target, PaymentStatus.SUCCESS, "Payment authorized by provider " + response.getProviderName());
 
-        payment.setUpdatedAt(Instant.now());
-        paymentRepository.save(payment);
+            Order order = orderRepository.findById(target.getOrderId()).orElse(null);
+            if (order != null && order.getStatus() != OrderStatus.PAID) {
+                order.setStatus(OrderStatus.PAID);
+                orderRepository.save(order);
+            }
 
-        if (ledgerService != null) {
-            ledgerService.recordPaymentSuccess(payment, null);
-        }
+            target.setUpdatedAt(Instant.now());
+            Payment saved = paymentRepository.save(target);
+            syncCallerPayment(payment, saved);
 
-        if (eventPublisher != null) {
-            eventPublisher.publishPaymentSucceeded(new PaymentSucceededEvent(
-                    payment.getId(), payment.getOrderId(), payment.getMerchantId(), payment.getProviderPaymentId()));
-        }
+            if (ledgerService != null) {
+                ledgerService.recordPaymentSuccess(saved, null);
+            }
+
+            if (eventPublisher != null) {
+                eventPublisher.publishPaymentSucceeded(new PaymentSucceededEvent(
+                        saved.getId(), saved.getOrderId(), saved.getMerchantId(), saved.getProviderPaymentId()));
+            }
+        });
     }
 
     private void handlePending(Payment payment, ProviderResponse response) {
-        payment.setProvider(response.getProviderName());
-        payment.setProviderPaymentId(response.getProviderPaymentId());
-        if (response.getUpiReferenceId() != null) payment.setUpiReferenceId(response.getUpiReferenceId());
-        if (response.getVpa() != null) payment.setVpa(response.getVpa());
+        executeInTxVoid(() -> {
+            Payment target = lockAndLoadLatest(payment);
+            if (isTerminalStatus(target.getStatus())) {
+                log.warn("[ORCHESTRATOR] Payment {} already in terminal state {}; skipping handlePending", target.getId(), target.getStatus());
+                syncCallerPayment(payment, target);
+                return;
+            }
 
-        transitionPayment(payment, PaymentStatus.PENDING, "Payment pending provider authorization via " + response.getProviderName());
+            target.setProvider(response.getProviderName());
+            target.setProviderPaymentId(response.getProviderPaymentId());
+            if (response.getUpiReferenceId() != null) target.setUpiReferenceId(response.getUpiReferenceId());
+            if (response.getVpa() != null) target.setVpa(response.getVpa());
 
-        payment.setUpdatedAt(Instant.now());
-        paymentRepository.save(payment);
+            transitionPayment(target, PaymentStatus.PENDING, "Payment pending provider authorization via " + response.getProviderName());
+
+            target.setUpdatedAt(Instant.now());
+            Payment saved = paymentRepository.save(target);
+            syncCallerPayment(payment, saved);
+        });
     }
 
     private void handleFinalFailure(Payment payment, ProviderResponse response) {
-        if (response != null) {
-            payment.setErrorCode(response.getErrorCode());
-            payment.setErrorDescription(response.getErrorDescription());
-            payment.setProvider(response.getProviderName());
+        executeInTxVoid(() -> {
+            Payment target = lockAndLoadLatest(payment);
+            if (isTerminalStatus(target.getStatus())) {
+                log.warn("[ORCHESTRATOR] Payment {} already in terminal state {}; skipping handleFinalFailure", target.getId(), target.getStatus());
+                syncCallerPayment(payment, target);
+                return;
+            }
+
+            if (response != null) {
+                target.setErrorCode(response.getErrorCode());
+                target.setErrorDescription(response.getErrorDescription());
+                target.setProvider(response.getProviderName());
+            }
+
+            PaymentStatus finalStatus = (response != null && response.getStatus() == PaymentStatus.UNKNOWN) ?
+                    PaymentStatus.UNKNOWN : PaymentStatus.FAILED;
+
+            transitionPayment(target, finalStatus, "Payment processing terminated with status " + finalStatus);
+
+            target.setUpdatedAt(Instant.now());
+            Payment saved = paymentRepository.save(target);
+            syncCallerPayment(payment, saved);
+
+            if (eventPublisher != null && finalStatus == PaymentStatus.FAILED) {
+                eventPublisher.publishPaymentFailed(new PaymentFailedEvent(
+                        saved.getId(), saved.getOrderId(), saved.getMerchantId(),
+                        saved.getErrorCode(), saved.getErrorDescription()));
+            }
+        });
+    }
+
+    private void transitionPaymentById(Payment payment, PaymentStatus targetStatus, String reason) {
+        Payment target = lockAndLoadLatest(payment);
+        if (isTerminalStatus(target.getStatus())) {
+            syncCallerPayment(payment, target);
+            return;
         }
+        transitionPayment(target, targetStatus, reason);
+        target.setUpdatedAt(Instant.now());
+        Payment saved = paymentRepository.save(target);
+        syncCallerPayment(payment, saved);
+    }
 
-        PaymentStatus finalStatus = (response != null && response.getStatus() == PaymentStatus.UNKNOWN) ?
-                PaymentStatus.UNKNOWN : PaymentStatus.FAILED;
+    private Payment lockAndLoadLatest(Payment payment) {
+        if (payment == null || payment.getId() == null) {
+            return payment;
+        }
+        return paymentRepository.findByIdForUpdate(payment.getId()).orElse(payment);
+    }
 
-        transitionPayment(payment, finalStatus, "Payment processing terminated with status " + finalStatus);
+    private boolean isTerminalStatus(PaymentStatus status) {
+        return status == PaymentStatus.SUCCESS
+                || status == PaymentStatus.FAILED
+                || status == PaymentStatus.CANCELLED
+                || status == PaymentStatus.EXPIRED
+                || status == PaymentStatus.SETTLED
+                || status == PaymentStatus.REFUNDED
+                || status == PaymentStatus.PARTIALLY_REFUNDED
+                || status == PaymentStatus.DISPUTED;
+    }
 
-        payment.setUpdatedAt(Instant.now());
-        paymentRepository.save(payment);
+    private void syncCallerPayment(Payment caller, Payment source) {
+        if (caller == null || source == null || caller == source) {
+            return;
+        }
+        caller.setStatus(source.getStatus());
+        caller.setProvider(source.getProvider());
+        caller.setProviderPaymentId(source.getProviderPaymentId());
+        caller.setUpiReferenceId(source.getUpiReferenceId());
+        caller.setVpa(source.getVpa());
+        caller.setErrorCode(source.getErrorCode());
+        caller.setErrorDescription(source.getErrorDescription());
+        caller.setUpdatedAt(source.getUpdatedAt());
+    }
 
-        if (eventPublisher != null) {
-            eventPublisher.publishPaymentFailed(new PaymentFailedEvent(
-                    payment.getId(), payment.getOrderId(), payment.getMerchantId(),
-                    payment.getErrorCode(), payment.getErrorDescription()));
+    private <T> T executeInTx(java.util.function.Supplier<T> action) {
+        if (transactionTemplate != null) {
+            return transactionTemplate.execute(status -> action.get());
+        }
+        return action.get();
+    }
+
+    private void executeInTxVoid(Runnable action) {
+        if (transactionTemplate != null) {
+            transactionTemplate.executeWithoutResult(status -> action.run());
+        } else {
+            action.run();
         }
     }
 

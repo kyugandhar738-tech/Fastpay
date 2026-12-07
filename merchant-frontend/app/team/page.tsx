@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Users2, Plus, ShieldCheck, UserCheck, X } from 'lucide-react';
-import { API_BASE_URL } from '../../lib/api';
+import { merchantFetch } from '../../lib/api';
 
 export default function TeamPage() {
   const [members, setMembers] = useState<any[]>([]);
@@ -15,10 +15,7 @@ export default function TeamPage() {
   useEffect(() => {
     async function fetchTeam() {
       try {
-        const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-        const res = await fetch(`${API_BASE_URL}/api/v1/merchant/team`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await merchantFetch('/api/v1/merchant/team');
         const data = await res.json();
         if (data.data) {
           setMembers(data.data);
@@ -36,13 +33,8 @@ export default function TeamPage() {
     setInviting(true);
 
     try {
-      const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-      const res = await fetch(`${API_BASE_URL}/api/v1/merchant/team`, {
+      const res = await merchantFetch('/api/v1/merchant/team', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
         body: JSON.stringify({ email, role })
       });
       const data = await res.json();

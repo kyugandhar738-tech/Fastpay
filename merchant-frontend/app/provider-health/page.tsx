@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Activity, ShieldCheck, AlertOctagon, CheckCircle2, Clock, Zap, RefreshCw } from 'lucide-react';
-import { API_BASE_URL, getMerchantAuthHeaders } from '@/lib/api';
+import { merchantFetch, parseJsonSafely } from '@/lib/api';
 
 interface ProviderTelemetry {
   providerCode: string;
@@ -22,18 +22,19 @@ export default function ProviderHealthPage() {
   const [telemetry, setTelemetry] = useState<ProviderTelemetry[]>([]);
   const [loading, setLoading] = useState(true);
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [error, setError] = useState('');
 
   const fetchHealth = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/routing/providers/health`, {
-        headers: getMerchantAuthHeaders(),
-      });
-      const json = await res.json();
-      if (json.success && json.data) {
-        setTelemetry(json.data);
+      const res = await merchantFetch('/api/v1/routing/providers/health');
+      const json = await parseJsonSafely<ProviderTelemetry[]>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || `Failed to load telemetry (HTTP ${res.status})`);
       }
-    } catch (e) {
-      console.error('Failed to load telemetry', e);
+      setTelemetry(json.data || []);
+      setError('');
+    } catch (e: any) {
+      setError(e?.message || 'Failed to load provider health telemetry');
     } finally {
       setLoading(false);
     }
@@ -86,6 +87,11 @@ export default function ProviderHealthPage() {
       </div>
 
       {/* PROVIDER CARDS GRID */}
+      {error && (
+        <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-medium">
+          {error}
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {telemetry.map((prov) => {
           const isHealthy = prov.circuitBreakerState === 'CLOSED' && prov.available;

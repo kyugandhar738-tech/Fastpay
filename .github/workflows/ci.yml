@@ -42,19 +42,35 @@ jobs:
             merchant-frontend/package-lock.json
             customer-frontend/package-lock.json
 
-      - name: Test & Build Merchant Frontend
+      - name: Verify Merchant Frontend
         run: |
           cd merchant-frontend
           npm ci --legacy-peer-deps
+          npx tsc --noEmit
           npm test
           npm run build
 
-      - name: Test & Build Customer Frontend
+      - name: Verify Customer Frontend
         run: |
           cd customer-frontend
           npm ci --legacy-peer-deps
+          npx tsc --noEmit
           npm test
           npm run build
+
+  docker-compose-validate:
+    name: Docker Compose Config Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Validate Compose Configuration
+        env:
+          JWT_SECRET: ci_validation_jwt_secret_minimum_32_characters_long
+          WEBHOOK_SECRET: ci_validation_webhook_secret
+        run: docker compose --profile full-stack config --quiet
 
   secret-scan:
     name: Secret Scanning Guardrail
@@ -66,10 +82,12 @@ jobs:
 
       - name: Check for Unmasked Secret Key Patterns
         run: |
-          echo "Scanning codebase for unmasked API key patterns..."
-          if grep -rE "(sk_live_[a-zA-Z0-9]{20,}|sk_test_[a-zA-Z0-9]{20,})" src/ merchant-frontend/ customer-frontend/; then
-            echo "ERROR: Unmasked API key secret detected! Aborting build."
+          echo "Scanning source codebase for unmasked API key and webhook secret patterns..."
+          if grep -rnE --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=target \
+            "(sk_live_[a-zA-Z0-9]{20,}|sk_test_[a-zA-Z0-9]{20,}|rzp_live_[a-zA-Z0-9]{14,}|whsec_[a-zA-Z0-9]{20,})" \
+            src/main/ merchant-frontend/ customer-frontend/; then
+            echo "ERROR: Unmasked API key or webhook secret detected! Aborting build."
             exit 1
           else
-            echo "SUCCESS: Zero unmasked secrets detected."
+            echo "SUCCESS: Zero unmasked production secrets detected."
           fi

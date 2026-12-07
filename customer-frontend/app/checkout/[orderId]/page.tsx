@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
-import { getOrder, createPayment, PaymentResponse, OrderResponse } from '../../../lib/api';
+import { getOrder, createDemoOrder, createPayment, clearAttemptIdempotencyKey, PaymentResponse, OrderResponse } from '../../../lib/api';
 import { PaymentSseClient } from '../../../lib/sse';
 import { FastPayLogo } from '../../../components/ui/FastPayLogo';
 import {
@@ -17,7 +17,8 @@ import {
   Building2,
   Wallet,
   Smartphone,
-  RefreshCw
+  RefreshCw,
+  AlertCircle
 } from 'lucide-react';
 
 export default function MethodSelectionPage() {
@@ -27,6 +28,8 @@ export default function MethodSelectionPage() {
 
   const [order, setOrder] = useState<OrderResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string>('');
+  const [submitError, setSubmitError] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
 
   // View state: 'MAIN' | 'UPI' | 'CARD'
@@ -44,88 +47,70 @@ export default function MethodSelectionPage() {
   const [upiQrData, setUpiQrData] = useState<string>('upi://pay?pa=merchant@upi&pn=Acme%20Store&am=7000&cu=INR');
   const [activePayment, setActivePayment] = useState<PaymentResponse | null>(null);
 
-  useEffect(() => {
+  const loadCheckoutOrder = async () => {
     if (!orderId) return;
+    setLoading(true);
+    setLoadError('');
 
-    const initPageSession = (amt: number) => {
+    const initPageSession = (resolvedId: string, amt: number) => {
       const amountRupees = (amt / 100).toFixed(0);
       const generatedUpiData = `upi://pay?pa=merchant@upi&pn=Acme%20Store&am=${amountRupees}&cu=INR`;
       setUpiQrData(generatedUpiData);
 
       if (typeof window !== 'undefined') {
         sessionStorage.setItem('upiQrData', generatedUpiData);
-        sessionStorage.setItem(`order_amount_${orderId}`, String(amt));
+        sessionStorage.setItem(`order_amount_${resolvedId}`, String(amt));
       }
     };
 
-    if (orderId === 'demo') {
-      const demoAmt = 700000; // ₹7,000.00
-      setOrder({
-        id: 'demo-order-123',
-        merchantId: '11111111-1111-1111-1111-111111111111',
-        amount: demoAmt,
-        currency: 'INR',
-        status: 'CREATED',
-        receipt: 'FP102938',
-        createdAt: new Date().toISOString(),
-      });
-      initPageSession(demoAmt);
-      setLoading(false);
-      return;
-    }
+    try {
+      if (orderId === 'demo') {
+        const demoOrder = await createDemoOrder();
+        initPageSession(demoOrder.id, demoOrder.amount || 700000);
+        setOrder(demoOrder);
+        router.replace(`/checkout/${demoOrder.id}`);
+        return;
+      }
 
-    getOrder(orderId)
-      .then((data) => {
-        setOrder(data);
-        initPageSession(data.amount || 700000);
-        setLoading(false);
-      })
-      .catch(() => {
-        const fallbackAmt = 700000;
-        setOrder({
-          id: orderId,
-          merchantId: '11111111-1111-1111-1111-111111111111',
-          amount: fallbackAmt,
-          currency: 'INR',
-          status: 'CREATED',
-          receipt: 'FP102938',
-          createdAt: new Date().toISOString(),
-        });
-        initPageSession(fallbackAmt);
-        setLoading(false);
-      });
+      const data = await getOrder(orderId);
+      setOrder(data);
+      initPageSession(data.id, data.amount || 700000);
+    } catch (err: any) {
+      setLoadError(err?.message || 'Unable to load checkout order from FastPay backend.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCheckoutOrder();
   }, [orderId]);
 
-  // Initiate payment and connect SSE stream
   const handleInitiatePayment = async (method: 'UPI' | 'CARD') => {
+    if (!order?.id || orderId === 'demo') {
+      setSubmitError('Checkout order is not ready yet. Please refresh.');
+      return;
+    }
     setSubmitting(true);
-    const amountToPay = order?.amount || 700000;
-    const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
+    setSubmitError('');
+    const amountToPay = order.amount || 700000;
     try {
-      const payment = await createPayment(targetOrderId, method, { vpa: vpaInput, amount: amountToPay });
+      const payment = await createPayment(order.id, method, { vpa: vpaInput, amount: amountToPay });
       setActivePayment(payment);
       if (typeof window !== 'undefined') {
-        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(payment));
+        sessionStorage.setItem(`payment_${order.id}`, JSON.stringify(payment));
         sessionStorage.setItem(`payment_${payment.id}`, JSON.stringify(payment));
       }
-      router.push(`/checkout/${orderId}/processing?paymentId=${payment.id}`);
-    } catch (err) {
-      console.warn('Backend payment initiation fallback:', err);
-      const mockPayId = `pay_${method.toLowerCase()}_${Date.now()}`;
-      const mockPayment = {
-        id: mockPayId,
-        orderId: targetOrderId,
-        method,
-        amount: amountToPay,
-        currency: order?.currency || 'INR',
-        status: 'PROCESSING',
-        createdAt: new Date().toISOString(),
-      };
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(mockPayment));
-        sessionStorage.setItem(`payment_${mockPayId}`, JSON.stringify(mockPayment));
+      if (payment.status === 'SUCCESS') {
+        router.push(`/checkout/${order.id}/success?paymentId=${payment.id}`);
+      } else if (payment.status === 'FAILED') {
+        clearAttemptIdempotencyKey(order.id, method);
+        router.push(`/checkout/${order.id}/failed?paymentId=${payment.id}&code=${payment.errorCode || ''}&desc=${encodeURIComponent(payment.errorDescription || '')}`);
+      } else {
+        router.push(`/checkout/${order.id}/processing?paymentId=${payment.id}`);
       }
-      router.push(`/checkout/${orderId}/processing?paymentId=${mockPayId}`);
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Unable to initiate payment. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -152,6 +137,27 @@ export default function MethodSelectionPage() {
         <div className="text-center">
           <div className="animate-spin h-8 w-8 border-3 border-blue-500 border-t-transparent rounded-full mx-auto" />
           <p className="text-slate-400 text-xs mt-3">Loading FastPay Checkout...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-[#111318] flex items-center justify-center p-4 font-sans">
+        <div className="w-full max-w-[390px] bg-white rounded-xl shadow-2xl p-6 text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-lg font-bold text-gray-900">Checkout Unavailable</h2>
+          <p className="text-xs text-gray-600">{loadError}</p>
+          <button
+            onClick={loadCheckoutOrder}
+            className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl flex items-center justify-center space-x-2"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Retry</span>
+          </button>
         </div>
       </div>
     );

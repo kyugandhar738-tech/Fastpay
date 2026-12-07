@@ -16,14 +16,20 @@ import java.util.UUID;
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     Optional<Payment> findByIdAndMerchantId(UUID id, UUID merchantId);
 
+    @Query(value = "SELECT * FROM payments WHERE id = :id FOR UPDATE", nativeQuery = true)
+    Optional<Payment> findByIdForUpdate(@Param("id") UUID id);
+
     @Query(value = "SELECT * FROM payments WHERE id = :id AND merchant_id = :merchantId FOR UPDATE", nativeQuery = true)
     Optional<Payment> findByIdAndMerchantIdForUpdate(@Param("id") UUID id, @Param("merchantId") UUID merchantId);
+
+    boolean existsByOrderIdAndStatusIn(UUID orderId, List<PaymentStatus> statuses);
     Optional<Payment> findByMerchantIdAndIdempotencyKey(UUID merchantId, String idempotencyKey);
     Optional<Payment> findByProviderPaymentId(String providerPaymentId);
     Optional<Payment> findByUpiReferenceId(String upiReferenceId);
     Optional<Payment> findByRazorpayOrderId(String razorpayOrderId);
     List<Payment> findByStatusIn(List<PaymentStatus> statuses);
     List<Payment> findByMerchantId(UUID merchantId);
+    List<Payment> findByMerchantIdOrderByCreatedAtDesc(UUID merchantId);
 
     @Query(value = "SELECT * FROM payments WHERE status IN (:statusStrings) AND updated_at < :cutoffTime FOR UPDATE SKIP LOCKED", nativeQuery = true)
     List<Payment> findStuckPaymentsForUpdate(@Param("statusStrings") List<String> statusStrings, @Param("cutoffTime") Instant cutoffTime);

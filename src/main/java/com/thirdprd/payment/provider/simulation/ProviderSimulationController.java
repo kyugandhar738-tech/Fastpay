@@ -7,7 +7,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/admin/simulations")
-@CrossOrigin(origins = "*")
 public class ProviderSimulationController {
 
     private final ProviderSimulationService simulationService;

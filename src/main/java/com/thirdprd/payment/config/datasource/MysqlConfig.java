@@ -1,6 +1,7 @@
 package com.thirdprd.payment.config.datasource;
 
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.orm.jpa.EntityManagerFactoryBuilder;
@@ -27,6 +28,9 @@ import java.util.Map;
 )
 public class MysqlConfig {
 
+    @Value("${spring.jpa.hibernate.ddl-auto:validate}")
+    private String ddlAuto = "validate";
+
     @Bean
     @ConfigurationProperties("spring.datasource.mysql")
     public DataSourceProperties mysqlDataSourceProperties() {
@@ -34,6 +38,7 @@ public class MysqlConfig {
     }
 
     @Bean
+    @ConfigurationProperties("spring.datasource.mysql.hikari")
     public DataSource mysqlDataSource() {
         return mysqlDataSourceProperties()
                 .initializeDataSourceBuilder()
@@ -45,7 +50,7 @@ public class MysqlConfig {
             EntityManagerFactoryBuilder builder,
             @Qualifier("mysqlDataSource") DataSource dataSource) {
         Map<String, Object> properties = new HashMap<>();
-        properties.put("hibernate.hbm2ddl.auto", "update");
+        properties.put("hibernate.hbm2ddl.auto", ddlAuto);
 
         return builder
                 .dataSource(dataSource)

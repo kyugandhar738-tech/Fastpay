@@ -98,4 +98,16 @@ class AnalyticsPipelineIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
     }
+
+    @Test
+    void testAnalyticsSearchRejectsCrossMerchantIdorQuery() throws Exception {
+        UUID otherMerchantId = UUID.randomUUID();
+        mockMvc.perform(get("/api/v1/analytics/payments/search")
+                        .header("Authorization", "Bearer " + apiKey)
+                        .param("merchantId", otherMerchantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+    }
 }

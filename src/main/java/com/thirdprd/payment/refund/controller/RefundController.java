@@ -44,7 +44,7 @@ public class RefundController {
         String requestJsonPayload = objectMapper.writeValueAsString(request);
         String requestHash = idempotencyService.computeHash("refund_" + paymentId + "_" + requestJsonPayload);
 
-        boolean holdingLock = false;
+        String lockToken = null;
         boolean reservedProcessingRecord = false;
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<IdempotencyKey> existing = idempotencyService.checkIdempotency(merchantId, idempotencyKey, requestHash);
@@ -55,8 +55,8 @@ public class RefundController {
                         .body(cachedObj);
             }
 
-            holdingLock = idempotencyService.acquireIdempotencyLock(merchantId, idempotencyKey, 30);
-            if (!holdingLock) {
+            lockToken = idempotencyService.acquireIdempotencyLockWithToken(merchantId, idempotencyKey, 30);
+            if (lockToken == null) {
                 Optional<IdempotencyKey> completedRecord = idempotencyService.waitForCompletedRecord(merchantId, idempotencyKey, requestHash, 5000);
                 if (completedRecord.isPresent() && completedRecord.get().getResponseBody() != null && completedRecord.get().getStatusCode() != null) {
                     Object cachedObj = objectMapper.readValue(completedRecord.get().getResponseBody(), Object.class);
@@ -64,24 +64,34 @@ public class RefundController {
                             .contentType(MediaType.APPLICATION_JSON)
                             .body(cachedObj);
                 }
-                holdingLock = idempotencyService.acquireIdempotencyLock(merchantId, idempotencyKey, 30);
+                lockToken = idempotencyService.acquireIdempotencyLockWithToken(merchantId, idempotencyKey, 30);
             }
 
             reservedProcessingRecord = idempotencyService.tryAcquireProcessingRecord(merchantId, idempotencyKey, requestHash);
             if (!reservedProcessingRecord) {
                 Optional<IdempotencyKey> completedRecord = idempotencyService.waitForCompletedRecord(merchantId, idempotencyKey, requestHash, 5000);
                 if (completedRecord.isPresent() && completedRecord.get().getResponseBody() != null && completedRecord.get().getStatusCode() != null) {
-                    if (holdingLock) {
-                        idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
-                        holdingLock = false;
+                    if (lockToken != null) {
+                        idempotencyService.releaseIdempotencyLockWithToken(merchantId, idempotencyKey, lockToken);
+                        lockToken = null;
                     }
                     Object cachedObj = objectMapper.readValue(completedRecord.get().getResponseBody(), Object.class);
                     return ResponseEntity.status(completedRecord.get().getStatusCode())
                             .contentType(MediaType.APPLICATION_JSON)
                             .body(cachedObj);
                 }
-                if (holdingLock) {
-                    idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
+                Optional<RefundResponse> committedRefund = refundService.findByIdempotencyKey(merchantId, idempotencyKey);
+                if (committedRefund.isPresent() && lockToken != null) {
+                    ApiResponse<RefundResponse> recoveredApiResponse = ApiResponse.success(committedRefund.get());
+                    String recoveredJson = objectMapper.writeValueAsString(recoveredApiResponse);
+                    idempotencyService.saveIdempotencyRecord(merchantId, idempotencyKey, requestHash, recoveredJson, HttpStatus.CREATED.value());
+                    idempotencyService.releaseIdempotencyLockWithToken(merchantId, idempotencyKey, lockToken);
+                    lockToken = null;
+                    return ResponseEntity.status(HttpStatus.CREATED).body(recoveredApiResponse);
+                }
+                if (lockToken != null) {
+                    idempotencyService.releaseIdempotencyLockWithToken(merchantId, idempotencyKey, lockToken);
+                    lockToken = null;
                 }
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(ApiResponse.error("IDEMPOTENCY_IN_PROGRESS", "A refund request with this Idempotency-Key is currently processing"));
@@ -100,8 +110,8 @@ public class RefundController {
             }
             throw ex;
         } finally {
-            if (holdingLock && idempotencyKey != null && !idempotencyKey.isBlank()) {
-                idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
+            if (lockToken != null && idempotencyKey != null && !idempotencyKey.isBlank()) {
+                idempotencyService.releaseIdempotencyLockWithToken(merchantId, idempotencyKey, lockToken);
             }
         }
     }

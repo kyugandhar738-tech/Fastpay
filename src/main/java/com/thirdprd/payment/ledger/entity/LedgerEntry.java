@@ -58,6 +58,7 @@ public class LedgerEntry {
     private Instant createdAt = Instant.now();
 
     @PreUpdate
+    @PreRemove
     protected void preventMutation() {
         throw new UnsupportedOperationException("Posted ledger entries are immutable; post a reversal entry instead.");
     }

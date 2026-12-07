@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
-import { getPayment, PaymentResponse } from '../../../../lib/api';
+import { getPayment, clearAttemptIdempotencyKey, PaymentResponse } from '../../../../lib/api';
 import { PaymentSseClient } from '../../../../lib/sse';
 import { ArrowLeft, Clock, RefreshCw, ShieldCheck, AlertCircle } from 'lucide-react';
 
@@ -39,6 +39,7 @@ export default function ProcessingPage() {
   });
   const [timeLeft, setTimeLeft] = useState<number>(FIVE_MINUTES_SECONDS);
   const [isExpired, setIsExpired] = useState<boolean>(false);
+  const [statusError, setStatusError] = useState<string>('');
 
   // Authoritative 5-minute expiry calculation based on backend expiresAt timestamp
   useEffect(() => {
@@ -91,7 +92,8 @@ export default function ProcessingPage() {
     }
 
     if (!paymentIdToUse) {
-      paymentIdToUse = 'pay_proc_demo_001';
+      setStatusError('No active payment reference found for this checkout session.');
+      return;
     }
 
     getPayment(paymentIdToUse)
@@ -106,11 +108,12 @@ export default function ProcessingPage() {
         if (data.status === 'SUCCESS') {
           router.push(`/checkout/${orderId}/success?paymentId=${data.id}`);
         } else if (data.status === 'FAILED') {
+          clearAttemptIdempotencyKey(orderId, data.method);
           router.push(`/checkout/${orderId}/failed?paymentId=${data.id}&code=${data.errorCode || ''}&desc=${encodeURIComponent(data.errorDescription || '')}`);
         }
       })
       .catch((err) => {
-        console.warn('Initial GET status sync warning:', err);
+        setStatusError(err?.message || 'Unable to verify payment status from FastPay.');
       });
 
     // 5 Minutes SSE Timeout (300,000 ms)
@@ -122,6 +125,7 @@ export default function ProcessingPage() {
         if (updated.status === 'SUCCESS') {
           router.push(`/checkout/${orderId}/success?paymentId=${updated.id}`);
         } else if (updated.status === 'FAILED') {
+          clearAttemptIdempotencyKey(orderId, updated.method);
           router.push(`/checkout/${orderId}/failed?paymentId=${updated.id}&code=${updated.errorCode || ''}&desc=${encodeURIComponent(updated.errorDescription || '')}`);
         }
       },
@@ -164,7 +168,7 @@ export default function ProcessingPage() {
       <main className="max-w-xl mx-auto w-full px-5 py-8 flex-1 flex flex-col items-center">
         <div className="w-full bg-white border border-gray-200 rounded-2xl p-6 sm:p-8 shadow-sm text-center">
           <div className="flex justify-center mb-6">
-            {isExpired ? (
+            {isExpired || statusError ? (
               <div className="w-16 h-16 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
                 <AlertCircle className="h-8 w-8" />
               </div>
@@ -196,7 +200,17 @@ export default function ProcessingPage() {
             </div>
           </div>
 
-          {isExpired ? (
+          {statusError ? (
+            <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
+              <p className="font-bold">{statusError}</p>
+              <button
+                onClick={() => router.push(`/checkout/${orderId}`)}
+                className="mt-2 px-4 py-2 bg-rose-600 text-white font-bold rounded-lg text-xs"
+              >
+                Return to Checkout
+              </button>
+            </div>
+          ) : isExpired ? (
             <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
               <p className="font-bold">This checkout session has expired after 5 minutes.</p>
               <p>Payment actions are disabled. Please return to the merchant site to generate a new payment link.</p>
