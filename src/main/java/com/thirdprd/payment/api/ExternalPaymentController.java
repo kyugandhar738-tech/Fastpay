@@ -10,6 +10,7 @@ import com.thirdprd.payment.payment.service.PaymentService;
 import com.thirdprd.payment.provider.config.RazorpayConfig;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -40,8 +41,24 @@ public class ExternalPaymentController {
 
     @PostMapping
     public ResponseEntity<?> createExternalPayment(
+            Authentication authentication,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKeyHeader,
             @RequestBody ExternalPaymentCreateRequest request) {
+        if (authentication != null && authentication.getPrincipal() instanceof UUID authMerchantId) {
+            if (request.getMerchantId() != null && !request.getMerchantId().equals(authMerchantId)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(java.util.Map.of(
+                        "error", "FORBIDDEN",
+                        "message", "Cannot create payment for another merchant"
+                ));
+            }
+            request.setMerchantId(authMerchantId);
+        }
+        return createExternalPayment(idempotencyKeyHeader, request);
+    }
+
+    public ResponseEntity<?> createExternalPayment(
+            String idempotencyKeyHeader,
+            ExternalPaymentCreateRequest request) {
 
         String effectiveKey = (idempotencyKeyHeader != null && !idempotencyKeyHeader.isBlank())
                 ? idempotencyKeyHeader
@@ -220,7 +237,21 @@ public class ExternalPaymentController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<ExternalPaymentResponse> getExternalPayment(@PathVariable UUID id) {
+    public ResponseEntity<ExternalPaymentResponse> getExternalPayment(
+            Authentication authentication,
+            @PathVariable UUID id) {
+        Payment payment = paymentRepository.findById(id).orElse(null);
+        if (payment == null) {
+            return ResponseEntity.notFound().build();
+        }
+        if (authentication != null && authentication.getPrincipal() instanceof UUID authMerchantId
+                && !authMerchantId.equals(payment.getMerchantId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        return getExternalPayment(id);
+    }
+
+    public ResponseEntity<ExternalPaymentResponse> getExternalPayment(UUID id) {
         Payment payment = paymentRepository.findById(id).orElse(null);
         if (payment == null) {
             return ResponseEntity.notFound().build();
@@ -241,14 +272,24 @@ public class ExternalPaymentController {
 
     @GetMapping
     public ResponseEntity<List<ExternalPaymentResponse>> getAllPayments(
+            Authentication authentication,
             @RequestParam(required = false) UUID merchantId,
             @RequestParam(required = false) String status) {
-        List<Payment> payments;
-        if (merchantId != null) {
-            payments = paymentRepository.findByMerchantId(merchantId);
-        } else {
-            payments = paymentRepository.findAll();
+        if (authentication == null || !(authentication.getPrincipal() instanceof UUID authMerchantId)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
+        if (merchantId != null && !merchantId.equals(authMerchantId)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        return getAllPayments(authMerchantId, status);
+    }
+
+    public ResponseEntity<List<ExternalPaymentResponse>> getAllPayments(
+            UUID merchantId,
+            String status) {
+        List<Payment> payments = (merchantId != null)
+                ? paymentRepository.findByMerchantId(merchantId)
+                : List.of();
         if (status != null && !status.isBlank()) {
             payments = payments.stream()
                     .filter(p -> p.getStatus() != null && p.getStatus().name().equalsIgnoreCase(status))

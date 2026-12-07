@@ -15,6 +15,9 @@ import java.util.UUID;
 @Repository
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     Optional<Payment> findByIdAndMerchantId(UUID id, UUID merchantId);
+
+    @Query(value = "SELECT * FROM payments WHERE id = :id AND merchant_id = :merchantId FOR UPDATE", nativeQuery = true)
+    Optional<Payment> findByIdAndMerchantIdForUpdate(@Param("id") UUID id, @Param("merchantId") UUID merchantId);
     Optional<Payment> findByMerchantIdAndIdempotencyKey(UUID merchantId, String idempotencyKey);
     Optional<Payment> findByProviderPaymentId(String providerPaymentId);
     Optional<Payment> findByUpiReferenceId(String upiReferenceId);

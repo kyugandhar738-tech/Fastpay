@@ -1,12 +1,14 @@
 package com.thirdprd.payment.config.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
+import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.Map;
@@ -15,9 +17,13 @@ import java.util.UUID;
 @Service
 public class JwtService {
 
-    private static final String SECRET = "FastPayProductionSecretKey2026_MustBeAtLeast256BitsLongForHmacSha256!";
+    private final String secret;
     private static final long EXPIRATION_MS = 24 * 60 * 60 * 1000L; // 24 hours
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    public JwtService(@Value("${jwt.secret:FastPayDevOnlySecretKey2026_MustBeAtLeast256BitsLongForHmacSha256!}") String secret) {
+        this.secret = secret;
+    }
 
     public String generateToken(UUID merchantId, String email, String role) {
         long now = System.currentTimeMillis();
@@ -36,7 +42,7 @@ public class JwtService {
             String headerB64 = encodeBase64(objectMapper.writeValueAsString(header));
             String payloadB64 = encodeBase64(objectMapper.writeValueAsString(payload));
             String content = headerB64 + "." + payloadB64;
-            String signature = hmacSha256(content, SECRET);
+            String signature = hmacSha256(content, secret);
 
             return content + "." + signature;
         } catch (Exception e) {
@@ -51,8 +57,12 @@ public class JwtService {
 
         try {
             String content = parts[0] + "." + parts[1];
-            String expectedSignature = hmacSha256(content, SECRET);
-            if (!expectedSignature.equals(parts[2])) return false;
+            String expectedSignature = hmacSha256(content, secret);
+            if (!MessageDigest.isEqual(
+                    expectedSignature.getBytes(StandardCharsets.UTF_8),
+                    parts[2].getBytes(StandardCharsets.UTF_8))) {
+                return false;
+            }
 
             String payloadJson = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
             Map<?, ?> payload = objectMapper.readValue(payloadJson, Map.class);
@@ -86,6 +96,18 @@ public class JwtService {
             return (String) payload.get("merchantId");
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    public String getRoleFromToken(String token) {
+        try {
+            String[] parts = token.split("\\.");
+            String payloadJson = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+            Map<?, ?> payload = objectMapper.readValue(payloadJson, Map.class);
+            Object role = payload.get("role");
+            return role != null ? role.toString() : "MERCHANT";
+        } catch (Exception e) {
+            return "MERCHANT";
         }
     }
 

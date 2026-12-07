@@ -5,6 +5,7 @@ import com.thirdprd.payment.historian.entity.HistorianPaymentEvent;
 import com.thirdprd.payment.historian.entity.HistorianWebhookEvent;
 import com.thirdprd.payment.historian.repository.HistorianPaymentEventRepository;
 import com.thirdprd.payment.historian.repository.HistorianWebhookEventRepository;
+import com.thirdprd.payment.payment.event.PaymentCreatedEvent;
 import com.thirdprd.payment.payment.event.PaymentFailedEvent;
 import com.thirdprd.payment.payment.event.PaymentSucceededEvent;
 import com.thirdprd.payment.webhook.event.WebhookReceivedEvent;
@@ -50,20 +51,20 @@ public class HistorianEventListener {
 
     @RabbitListener(queues = RabbitMQConfig.PAYMENT_EVENTS_QUEUE, autoStartup = "${spring.rabbitmq.listener.auto-startup:true}")
     @Transactional(transactionManager = "mysqlTransactionManager")
-    public void handlePaymentSucceededFromRabbit(PaymentSucceededEvent event) {
-        savePaymentEventToMysql(event.getPaymentId().toString(), "PROCESSING", "SUCCEEDED", "Payment captured successfully");
+    public void handlePaymentEventFromRabbit(Object event) {
+        if (event instanceof PaymentSucceededEvent succeeded) {
+            savePaymentEventToMysql(succeeded.getPaymentId().toString(), "PROCESSING", "SUCCEEDED", "Payment captured successfully");
+        } else if (event instanceof PaymentFailedEvent failed) {
+            savePaymentEventToMysql(failed.getPaymentId().toString(), "PROCESSING", "FAILED", failed.getReason());
+        } else if (event instanceof PaymentCreatedEvent created) {
+            savePaymentEventToMysql(created.getPaymentId().toString(), null, "CREATED", "Payment created");
+        }
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     @Transactional(transactionManager = "mysqlTransactionManager", propagation = Propagation.REQUIRES_NEW)
     public void handlePaymentSucceededFromSpring(PaymentSucceededEvent event) {
         savePaymentEventToMysql(event.getPaymentId().toString(), "PROCESSING", "SUCCEEDED", "Payment captured successfully");
-    }
-
-    @RabbitListener(queues = RabbitMQConfig.PAYMENT_EVENTS_QUEUE, autoStartup = "${spring.rabbitmq.listener.auto-startup:true}")
-    @Transactional(transactionManager = "mysqlTransactionManager")
-    public void handlePaymentFailedFromRabbit(PaymentFailedEvent event) {
-        savePaymentEventToMysql(event.getPaymentId().toString(), "PROCESSING", "FAILED", event.getReason());
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)

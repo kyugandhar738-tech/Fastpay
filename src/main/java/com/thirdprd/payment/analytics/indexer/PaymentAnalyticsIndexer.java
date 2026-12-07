@@ -34,18 +34,19 @@ public class PaymentAnalyticsIndexer {
     }
 
     @RabbitListener(queues = RabbitMQConfig.PAYMENT_EVENTS_QUEUE, autoStartup = "${spring.rabbitmq.listener.auto-startup:true}")
-    public void indexPaymentSucceededFromRabbit(PaymentSucceededEvent event) {
-        indexPayment(event.getPaymentId(), "SUCCEEDED", null);
+    public void indexPaymentEventFromRabbit(Object event) {
+        if (event instanceof PaymentSucceededEvent succeeded) {
+            indexPayment(succeeded.getPaymentId(), "SUCCEEDED", null);
+        } else if (event instanceof PaymentFailedEvent failed) {
+            indexPayment(failed.getPaymentId(), "FAILED", failed.getReason());
+        } else if (event instanceof PaymentCreatedEvent created) {
+            indexPayment(created.getPaymentId(), "CREATED", null);
+        }
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void indexPaymentSucceededFromSpring(PaymentSucceededEvent event) {
         indexPayment(event.getPaymentId(), "SUCCEEDED", null);
-    }
-
-    @RabbitListener(queues = RabbitMQConfig.PAYMENT_EVENTS_QUEUE, autoStartup = "${spring.rabbitmq.listener.auto-startup:true}")
-    public void indexPaymentFailedFromRabbit(PaymentFailedEvent event) {
-        indexPayment(event.getPaymentId(), "FAILED", event.getReason());
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)

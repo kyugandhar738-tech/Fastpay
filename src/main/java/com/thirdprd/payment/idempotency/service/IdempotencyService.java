@@ -8,6 +8,7 @@ import com.thirdprd.payment.payment.repository.PaymentRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
@@ -85,13 +86,12 @@ public class IdempotencyService {
 
         while (System.currentTimeMillis() - startTime < maxWaitMs) {
             Optional<IdempotencyKey> record = checkIdempotency(merchantId, keyHeader, requestHash);
-            if (record.isPresent()) {
+            if (record.isPresent() && record.get().getResponseBody() != null && record.get().getStatusCode() != null) {
                 return record;
             }
             if (paymentRepository != null) {
                 Optional<Payment> payment = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, keyHeader);
                 if (payment.isPresent()) {
-                    // Give DB transaction a few milliseconds to finalize idempotency record
                     try {
                         Thread.sleep(pollIntervalMs);
                     } catch (InterruptedException e) {
@@ -99,7 +99,7 @@ public class IdempotencyService {
                         break;
                     }
                     record = checkIdempotency(merchantId, keyHeader, requestHash);
-                    if (record.isPresent()) {
+                    if (record.isPresent() && record.get().getResponseBody() != null && record.get().getStatusCode() != null) {
                         return record;
                     }
                 }
@@ -111,13 +111,72 @@ public class IdempotencyService {
                 break;
             }
         }
-        return checkIdempotency(merchantId, keyHeader, requestHash);
+        Optional<IdempotencyKey> finalCheck = checkIdempotency(merchantId, keyHeader, requestHash);
+        if (finalCheck.isPresent() && finalCheck.get().getResponseBody() != null && finalCheck.get().getStatusCode() != null) {
+            return finalCheck;
+        }
+        return Optional.empty();
     }
 
-    @Transactional
+    /**
+     * Atomically reserves the (merchant_id, idempotency_key) slot in PostgreSQL before executing
+     * an external charge so that Redis outages or lock expirations cannot cause duplicate charges.
+     *
+     * @return true if this caller inserted the PROCESSING record and owns execution; false if a record already exists.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean tryAcquireProcessingRecord(UUID merchantId, String keyHeader, String requestHash) {
+        if (keyHeader == null || keyHeader.isBlank()) {
+            return true;
+        }
+        Optional<IdempotencyKey> existing = checkIdempotency(merchantId, keyHeader, requestHash);
+        if (existing.isPresent()) {
+            return false;
+        }
+        IdempotencyKey placeholder = IdempotencyKey.builder()
+                .merchantId(merchantId)
+                .idempotencyKey(keyHeader)
+                .requestHash(requestHash)
+                .responseBody(null)
+                .statusCode(null)
+                .build();
+        try {
+            idempotencyKeyRepository.saveAndFlush(placeholder);
+            return true;
+        } catch (DataIntegrityViolationException e) {
+            checkIdempotency(merchantId, keyHeader, requestHash);
+            return false;
+        }
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void clearUnfinishedProcessingRecord(UUID merchantId, String keyHeader) {
+        if (keyHeader == null || keyHeader.isBlank()) {
+            return;
+        }
+        if (paymentRepository != null && paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, keyHeader).isPresent()) {
+            return; // Payment already persisted; never release key
+        }
+        idempotencyKeyRepository.findByMerchantIdAndIdempotencyKey(merchantId, keyHeader)
+                .filter(k -> k.getStatusCode() == null && k.getResponseBody() == null)
+                .ifPresent(idempotencyKeyRepository::delete);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public IdempotencyKey saveIdempotencyRecord(UUID merchantId, String keyHeader, String requestHash, String responseBody, int statusCode) {
         if (keyHeader == null || keyHeader.isBlank()) {
             return null;
+        }
+
+        Optional<IdempotencyKey> existingOpt = idempotencyKeyRepository.findByMerchantIdAndIdempotencyKey(merchantId, keyHeader);
+        if (existingOpt.isPresent()) {
+            IdempotencyKey existing = existingOpt.get();
+            if (!existing.getRequestHash().equals(requestHash)) {
+                throw new IdempotencyConflictException(keyHeader);
+            }
+            existing.setResponseBody(responseBody);
+            existing.setStatusCode(statusCode);
+            return idempotencyKeyRepository.save(existing);
         }
 
         IdempotencyKey record = IdempotencyKey.builder()

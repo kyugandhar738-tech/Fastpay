@@ -62,14 +62,7 @@ public class RefundService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Refund amount must be greater than 0");
         }
 
-        Payment payment = paymentRepository.findByIdAndMerchantId(paymentId, merchantId)
-                .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
-
-        if (payment.getStatus() != PaymentStatus.SUCCESS && payment.getStatus() != PaymentStatus.PARTIALLY_REFUNDED) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "Payment cannot be refunded in current status: " + payment.getStatus());
-        }
-
-        // Idempotency Check
+        // Fast idempotency check before locking
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
             if (existing.isPresent()) {
@@ -78,13 +71,17 @@ public class RefundService {
             }
         }
 
-        String lockKey = "refund:lock:" + paymentId + (idempotencyKey != null ? ":" + idempotencyKey : "");
+        // Serialize concurrent refund requests on the same payment (regardless of idempotency key)
+        String lockKey = "refund:lock:" + paymentId;
         String lockToken = (lockService != null) ? lockService.acquireLockWithToken(lockKey, 30) : null;
         if (lockToken == null && lockService != null) {
             for (int i = 0; i < 30; i++) {
                 try {
                     Thread.sleep(50);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
                 if (idempotencyKey != null && !idempotencyKey.isBlank()) {
                     Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
                     if (existing.isPresent()) {
@@ -93,15 +90,28 @@ public class RefundService {
                 }
             }
             lockToken = lockService.acquireLockWithToken(lockKey, 30);
+            if (lockToken == null) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "Concurrent refund already in progress for payment: " + paymentId);
+            }
         }
 
         try {
-            // Re-check after lock
+            // Re-check idempotency after acquiring lock
             if (idempotencyKey != null && !idempotencyKey.isBlank()) {
                 Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
                 if (existing.isPresent()) {
                     return mapToResponse(existing.get());
                 }
+            }
+
+            // Acquire database row-level pessimistic lock on Payment
+            Payment payment = paymentRepository.findByIdAndMerchantIdForUpdate(paymentId, merchantId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+
+            if (payment.getStatus() != PaymentStatus.SUCCESS
+                    && payment.getStatus() != PaymentStatus.PARTIALLY_REFUNDED
+                    && payment.getStatus() != PaymentStatus.REFUND_FAILED) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "Payment cannot be refunded in current status: " + payment.getStatus());
             }
 
             // Running-total check
@@ -237,7 +247,7 @@ public class RefundService {
 
             // Transition Payment status via PaymentStateMachine
             PaymentStatus oldPaymentStatus = payment.getStatus();
-            if (refundTargetStatus != oldPaymentStatus && refundTargetStatus != PaymentStatus.REFUND_FAILED) {
+            if (refundTargetStatus != oldPaymentStatus) {
                 stateMachine.validateTransition(oldPaymentStatus, refundTargetStatus);
                 payment.setStatus(refundTargetStatus);
                 payment.setUpdatedAt(Instant.now());

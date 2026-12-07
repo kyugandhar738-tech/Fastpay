@@ -89,7 +89,14 @@ public class SmartRoutingEngine {
 
             ProviderTelemetryDto telemetry = healthEngine.getTelemetry(code);
 
-            double successScore = telemetry.getSuccessRatePercent();
+            // Bayesian smoothing with minimum sample floor so low-traffic providers (0-4 calls) do not skew rankings
+            long totalCalls = telemetry.getTotalRequests();
+            double priorSuccess = 85.0;
+            int minSampleFloor = 5;
+            double successScore = (totalCalls <= 0)
+                    ? priorSuccess
+                    : ((telemetry.getSuccessRatePercent() * totalCalls) + (priorSuccess * minSampleFloor))
+                      / (totalCalls + minSampleFloor);
             double latencyScore = Math.max(0.0, 100.0 - (telemetry.getAvgLatencyMs() / 10.0));
             double costScore = Math.max(0.0, 100.0 - (entity.getBaseFeePaise() / 10.0));
             double priorityScore = entity.getPriority() * 10.0;

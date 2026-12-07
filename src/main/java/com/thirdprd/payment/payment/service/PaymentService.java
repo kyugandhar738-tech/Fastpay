@@ -228,6 +228,9 @@ public class PaymentService {
                     transitionPaymentStatus(payment, PaymentStatus.SUCCESS, "Payment authorized by provider");
                     order.setStatus(OrderStatus.PAID);
                     orderRepository.save(order);
+                    if (ledgerService != null) {
+                        ledgerService.recordPaymentSuccess(payment, null);
+                    }
                 } else {
                     payment.setErrorCode(providerResponse.getErrorCode());
                     payment.setErrorDescription(providerResponse.getErrorDescription());
@@ -322,11 +325,7 @@ public class PaymentService {
                 orderRepository.save(order);
             }
             if (ledgerService != null) {
-                try {
-                    ledgerService.recordPaymentSuccess(savedPayment, null);
-                } catch (Exception e) {
-                    log.error("[LEDGER] Failed to record ledger on status update for payment {}: {}", savedPayment.getId(), e.getMessage());
-                }
+                ledgerService.recordPaymentSuccess(savedPayment, null);
             }
         }
 

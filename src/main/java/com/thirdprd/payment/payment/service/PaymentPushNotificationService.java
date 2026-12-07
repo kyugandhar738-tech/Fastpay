@@ -9,8 +9,9 @@ import com.thirdprd.payment.payment.repository.PaymentRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
@@ -22,6 +23,7 @@ import java.util.concurrent.CopyOnWriteArraySet;
 public class PaymentPushNotificationService {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentPushNotificationService.class);
+    private static final int MAX_ACTIVE_EMITTERS = 500;
 
     private final Map<UUID, Set<SseEmitter>> activeEmitters = new ConcurrentHashMap<>();
 
@@ -29,6 +31,11 @@ public class PaymentPushNotificationService {
     private PaymentRepository paymentRepository;
 
     public SseEmitter subscribe(UUID paymentId) {
+        int currentTotal = activeEmitters.values().stream().mapToInt(Set::size).sum();
+        if (currentTotal >= MAX_ACTIVE_EMITTERS) {
+            throw new com.thirdprd.payment.common.exception.ServiceUnavailableException("SSE connection limit reached. Please retry shortly.");
+        }
+
         SseEmitter emitter = new SseEmitter(180_000L); // 3 minutes timeout
 
         activeEmitters.computeIfAbsent(paymentId, k -> new CopyOnWriteArraySet<>()).add(emitter);
@@ -60,7 +67,7 @@ public class PaymentPushNotificationService {
         return emitter;
     }
 
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void handlePaymentCreated(PaymentCreatedEvent event) {
         pushStatusEvent(event.getPaymentId(), "CREATED", PaymentStatus.CREATED.name(), Map.of(
                 "orderId", event.getOrderId().toString(),
@@ -69,7 +76,7 @@ public class PaymentPushNotificationService {
         ));
     }
 
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void handlePaymentSucceeded(PaymentSucceededEvent event) {
         pushStatusEvent(event.getPaymentId(), "SUCCEEDED", PaymentStatus.SUCCESS.name(), Map.of(
                 "orderId", event.getOrderId().toString(),
@@ -77,7 +84,7 @@ public class PaymentPushNotificationService {
         ));
     }
 
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void handlePaymentFailed(PaymentFailedEvent event) {
         pushStatusEvent(event.getPaymentId(), "FAILED", PaymentStatus.FAILED.name(), Map.of(
                 "orderId", event.getOrderId().toString(),

@@ -30,6 +30,7 @@ public abstract class AbstractMockPsp implements PaymentProvider, SimulatedPayme
     protected volatile PaymentStatus simulatedTimeoutResolution = PaymentStatus.UNKNOWN;
 
     protected final Map<String, PaymentRecord> transactionStore = new ConcurrentHashMap<>();
+    protected final Map<String, ProviderResponse> idempotentResponseCache = new ConcurrentHashMap<>();
 
     protected static class PaymentRecord {
         final String providerPaymentId;
@@ -134,6 +135,7 @@ public abstract class AbstractMockPsp implements PaymentProvider, SimulatedPayme
         this.injectedLatencyMs = 0;
         this.healthy = true;
         this.simulatedTimeoutResolution = PaymentStatus.UNKNOWN;
+        this.idempotentResponseCache.clear();
     }
 
     protected void simulateDelay() {
@@ -152,6 +154,14 @@ public abstract class AbstractMockPsp implements PaymentProvider, SimulatedPayme
 
     @Override
     public ProviderResponse createPayment(PaymentRequest request) {
+        if (request != null && request.getProviderIdempotencyKey() != null) {
+            ProviderResponse cached = idempotentResponseCache.get(request.getProviderIdempotencyKey());
+            if (cached != null) {
+                log.info("[{}] Returning cached provider response for idempotencyKey={}", providerCode, request.getProviderIdempotencyKey());
+                return cached;
+            }
+        }
+
         simulateDelay();
 
         if (!isHealthy()) {
@@ -219,7 +229,7 @@ public abstract class AbstractMockPsp implements PaymentProvider, SimulatedPayme
         }
 
         boolean isSuccess = (outcomeStatus == PaymentStatus.SUCCESS || outcomeStatus == PaymentStatus.PENDING);
-        return ProviderResponse.builder()
+        ProviderResponse providerResponse = ProviderResponse.builder()
                 .success(isSuccess)
                 .providerPaymentId(providerPaymentId)
                 .providerName(providerCode)
@@ -229,6 +239,10 @@ public abstract class AbstractMockPsp implements PaymentProvider, SimulatedPayme
                 .vpa(request != null ? request.getVpa() : null)
                 .rawProviderPayload(String.format("{\"provider\": \"%s\", \"status\": \"%s\"}", providerCode, outcomeStatus))
                 .build();
+        if (request != null && request.getProviderIdempotencyKey() != null) {
+            idempotentResponseCache.putIfAbsent(request.getProviderIdempotencyKey(), providerResponse);
+        }
+        return providerResponse;
     }
 
     @Override

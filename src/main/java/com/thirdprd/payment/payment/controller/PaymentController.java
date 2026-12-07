@@ -43,10 +43,11 @@ public class PaymentController {
         String requestHash = idempotencyService.computeHash(requestJsonPayload);
 
         boolean holdingLock = false;
+        boolean reservedProcessingRecord = false;
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             // 1. Check if completed idempotency record already exists before acquiring lock
             Optional<IdempotencyKey> existing = idempotencyService.checkIdempotency(merchantId, idempotencyKey, requestHash);
-            if (existing.isPresent()) {
+            if (existing.isPresent() && existing.get().getResponseBody() != null && existing.get().getStatusCode() != null) {
                 Object cachedObj = objectMapper.readValue(existing.get().getResponseBody(), Object.class);
                 return ResponseEntity.status(existing.get().getStatusCode())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -58,27 +59,34 @@ public class PaymentController {
             if (!holdingLock) {
                 // In-flight request in progress: wait for it to complete and read its result
                 Optional<IdempotencyKey> completedRecord = idempotencyService.waitForCompletedRecord(merchantId, idempotencyKey, requestHash, 5000);
-                if (completedRecord.isPresent()) {
+                if (completedRecord.isPresent() && completedRecord.get().getResponseBody() != null && completedRecord.get().getStatusCode() != null) {
                     Object cachedObj = objectMapper.readValue(completedRecord.get().getResponseBody(), Object.class);
                     return ResponseEntity.status(completedRecord.get().getStatusCode())
                             .contentType(MediaType.APPLICATION_JSON)
                             .body(cachedObj);
                 }
-                // Try to acquire lock again if initial request failed or timed out
                 holdingLock = idempotencyService.acquireIdempotencyLock(merchantId, idempotencyKey, 30);
             }
 
-            if (holdingLock) {
-                // 3. Double-check after acquiring lock in case a previous lock-holder saved right as lock transferred
-                Optional<IdempotencyKey> recordAfterLock = idempotencyService.checkIdempotency(merchantId, idempotencyKey, requestHash);
-                if (recordAfterLock.isPresent()) {
-                    idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
-                    holdingLock = false;
-                    Object cachedObj = objectMapper.readValue(recordAfterLock.get().getResponseBody(), Object.class);
-                    return ResponseEntity.status(recordAfterLock.get().getStatusCode())
+            // 3. Reserve persistent PostgreSQL PROCESSING record before executing external charge
+            reservedProcessingRecord = idempotencyService.tryAcquireProcessingRecord(merchantId, idempotencyKey, requestHash);
+            if (!reservedProcessingRecord) {
+                Optional<IdempotencyKey> completedRecord = idempotencyService.waitForCompletedRecord(merchantId, idempotencyKey, requestHash, 5000);
+                if (completedRecord.isPresent() && completedRecord.get().getResponseBody() != null && completedRecord.get().getStatusCode() != null) {
+                    if (holdingLock) {
+                        idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
+                        holdingLock = false;
+                    }
+                    Object cachedObj = objectMapper.readValue(completedRecord.get().getResponseBody(), Object.class);
+                    return ResponseEntity.status(completedRecord.get().getStatusCode())
                             .contentType(MediaType.APPLICATION_JSON)
                             .body(cachedObj);
                 }
+                if (holdingLock) {
+                    idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
+                }
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(ApiResponse.error("IDEMPOTENCY_IN_PROGRESS", "A request with this Idempotency-Key is currently processing"));
             }
         }
 
@@ -88,6 +96,11 @@ public class PaymentController {
             String responseJson = objectMapper.writeValueAsString(apiResponse);
             idempotencyService.saveIdempotencyRecord(merchantId, idempotencyKey, requestHash, responseJson, HttpStatus.CREATED.value());
             return ResponseEntity.status(HttpStatus.CREATED).body(apiResponse);
+        } catch (Exception ex) {
+            if (reservedProcessingRecord) {
+                idempotencyService.clearUnfinishedProcessingRecord(merchantId, idempotencyKey);
+            }
+            throw ex;
         } finally {
             if (holdingLock && idempotencyKey != null && !idempotencyKey.isBlank()) {
                 idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);

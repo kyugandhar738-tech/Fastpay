@@ -137,30 +137,32 @@ public class PaymentOrchestrator {
                             ? response.getProviderPaymentId()
                             : payment.getId().toString();
 
+                    ProviderStatusResponse statusCheck = null;
                     try {
-                        ProviderStatusResponse statusCheck = primaryPsp.getStatus(queryRef);
-                        if (statusCheck != null && statusCheck.getStatus() == PaymentStatus.SUCCESS) {
-                            log.info("[ORCHESTRATOR] Inquiry confirmed payment {} was SUCCESS on {}. Halting failover.",
-                                    payment.getId(), primaryProviderCode);
-                            response.setSuccess(true);
-                            response.setStatus(PaymentStatus.SUCCESS);
-                            if (response.getProviderPaymentId() == null && statusCheck.getProviderPaymentId() != null) {
-                                response.setProviderPaymentId(statusCheck.getProviderPaymentId());
-                            }
-                            handleSuccess(payment, response);
-                            return response;
-                        } else if (statusCheck != null && statusCheck.getStatus() == PaymentStatus.FAILED) {
-                            log.info("[ORCHESTRATOR] Inquiry confirmed payment {} was FAILED on {}. Controlled failover authorized.",
-                                    payment.getId(), primaryProviderCode);
-                            safeToFailover = true;
-                        } else {
-                            log.warn("[ORCHESTRATOR] Inquiry status for payment {} on {} is indeterminate ({}). Halting to prevent double charge.",
-                                    payment.getId(), primaryProviderCode, statusCheck != null ? statusCheck.getStatus() : "NULL");
-                            safeToFailover = false;
-                        }
+                        statusCheck = primaryPsp.getStatus(queryRef);
                     } catch (Exception inquiryEx) {
                         log.error("[ORCHESTRATOR] Failed to query status from {} for payment {}: {}",
                                 primaryProviderCode, payment.getId(), inquiryEx.getMessage());
+                        safeToFailover = false;
+                    }
+
+                    if (statusCheck != null && statusCheck.getStatus() == PaymentStatus.SUCCESS) {
+                        log.info("[ORCHESTRATOR] Inquiry confirmed payment {} was SUCCESS on {}. Halting failover.",
+                                payment.getId(), primaryProviderCode);
+                        response.setSuccess(true);
+                        response.setStatus(PaymentStatus.SUCCESS);
+                        if (response.getProviderPaymentId() == null && statusCheck.getProviderPaymentId() != null) {
+                            response.setProviderPaymentId(statusCheck.getProviderPaymentId());
+                        }
+                        handleSuccess(payment, response);
+                        return response;
+                    } else if (statusCheck != null && statusCheck.getStatus() == PaymentStatus.FAILED) {
+                        log.info("[ORCHESTRATOR] Inquiry confirmed payment {} was FAILED on {}. Controlled failover authorized.",
+                                payment.getId(), primaryProviderCode);
+                        safeToFailover = true;
+                    } else if (statusCheck != null) {
+                        log.warn("[ORCHESTRATOR] Inquiry status for payment {} on {} is indeterminate ({}). Halting to prevent double charge.",
+                                payment.getId(), primaryProviderCode, statusCheck.getStatus());
                         safeToFailover = false;
                     }
                 }
@@ -246,6 +248,10 @@ public class PaymentOrchestrator {
         ProviderResponse response = null;
         boolean timeout = false;
 
+        if (request != null && request.getProviderIdempotencyKey() == null) {
+            request.setProviderIdempotencyKey(payment.getId() + "_att_" + attemptNum);
+        }
+
         try {
             response = provider.createPayment(request);
             int latency = (int) (System.currentTimeMillis() - startMs);
@@ -311,11 +317,7 @@ public class PaymentOrchestrator {
         paymentRepository.save(payment);
 
         if (ledgerService != null) {
-            try {
-                ledgerService.recordPaymentSuccess(payment, null);
-            } catch (Exception e) {
-                log.error("[ORCHESTRATOR] Failed to record ledger entry for payment {}: {}", payment.getId(), e.getMessage());
-            }
+            ledgerService.recordPaymentSuccess(payment, null);
         }
 
         if (eventPublisher != null) {

@@ -3,11 +3,15 @@ package com.thirdprd.payment.merchant;
 import com.thirdprd.payment.audit.entity.AuditLog;
 import com.thirdprd.payment.audit.repository.AuditLogRepository;
 import com.thirdprd.payment.common.dto.ApiResponse;
+import com.thirdprd.payment.common.exception.ResourceNotFoundException;
+import com.thirdprd.payment.common.exception.UnauthorizedException;
 import com.thirdprd.payment.config.security.JwtService;
 import com.thirdprd.payment.dispute.entity.Dispute;
 import com.thirdprd.payment.dispute.repository.DisputeRepository;
 import com.thirdprd.payment.invoice.entity.Invoice;
 import com.thirdprd.payment.invoice.repository.InvoiceRepository;
+import com.thirdprd.payment.merchant.entity.Merchant;
+import com.thirdprd.payment.merchant.repository.MerchantRepository;
 import com.thirdprd.payment.paymentlink.entity.PaymentLink;
 import com.thirdprd.payment.paymentlink.repository.PaymentLinkRepository;
 import com.thirdprd.payment.settlement.entity.Settlement;
@@ -21,9 +25,13 @@ import com.thirdprd.payment.merchant.repository.MerchantPaymentMethodRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
@@ -31,7 +39,6 @@ import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
 @RequestMapping("/api/v1/merchant")
-@CrossOrigin(origins = "*")
 public class MerchantPlatformController {
 
     private static final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
@@ -56,6 +63,8 @@ public class MerchantPlatformController {
     private final PaymentLinkRepository paymentLinkRepository;
     private final JwtService jwtService;
     private final MerchantPaymentMethodRepository paymentMethodRepository;
+    @Autowired(required = false)
+    private MerchantRepository merchantRepository;
 
     @Autowired
     public MerchantPlatformController(
@@ -159,7 +168,7 @@ public class MerchantPlatformController {
         lockoutTimestamps.remove(normalizedEmail);
 
         User user = userOpt.get();
-        UUID merchantId = UUID.randomUUID(); // Derived or mapped merchant ID
+        UUID merchantId = resolveOrCreateMerchantId(user.getEmail(), user.getName());
 
         // Issue HMAC-SHA256 JWT Token
         String token = jwtService.generateToken(merchantId, user.getEmail(), user.getRole());
@@ -221,7 +230,7 @@ public class MerchantPlatformController {
                 .build();
         user = userRepository.save(user);
 
-        UUID merchantUuid = UUID.randomUUID();
+        UUID merchantUuid = resolveOrCreateMerchantId(user.getEmail(), user.getName());
         String merchantIdStr = "merch_FP" + merchantUuid.toString().replaceAll("-", "").substring(0, 8);
         String token = jwtService.generateToken(merchantUuid, user.getEmail(), user.getRole());
 
@@ -379,7 +388,7 @@ public class MerchantPlatformController {
             response.add(Map.of(
                     "id", w.getWebhookId(),
                     "url", w.getUrl(),
-                    "secret", w.getSecretEncrypted(),
+                    "secret", maskSecret(w.getSecretEncrypted()),
                     "status", w.getStatus(),
                     "events", List.of("payment.captured", "payment.failed"),
                     "lastDelivery", Instant.now().toString(),
@@ -450,15 +459,25 @@ public class MerchantPlatformController {
 
     @PostMapping("/disputes/{id}/respond")
     public ResponseEntity<ApiResponse<Map<String, Object>>> respondToDispute(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
             @PathVariable String id,
             @RequestBody Map<String, String> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        Dispute dispute = disputeRepository.findByMerchantIdAndDisputeId(merchantId, id)
+                .orElseThrow(() -> new ResourceNotFoundException("Dispute", id));
+
+        dispute.setStatus("UNDER_REVIEW");
+        dispute.setUpdatedAt(Instant.now());
+        disputeRepository.save(dispute);
+
         String textEvidence = request.get("evidenceText");
+        logAuditAction(merchantId, null, "Merchant", "DISPUTE_RESPONDED", "DISPUTE", id);
 
         Map<String, Object> response = Map.of(
-                "disputeId", id,
-                "status", "UNDER_REVIEW",
+                "disputeId", dispute.getDisputeId(),
+                "status", dispute.getStatus(),
                 "evidenceSubmitted", textEvidence != null ? textEvidence : "Evidence document attached",
-                "updatedAt", Instant.now().toString()
+                "updatedAt", dispute.getUpdatedAt().toString()
         );
 
         return ResponseEntity.ok(ApiResponse.success(response));
@@ -489,10 +508,16 @@ public class MerchantPlatformController {
         }
 
         if (response.isEmpty()) {
-            // Illustrative Read-Only Fee Engine: Flat 2% + ₹2 (200 paise)
+            // Illustrative Read-Only Fee Engine: Flat 2% + ₹2 (200 paise) using exact decimal math
             long grossAmount = 500000L; // ₹5,000.00
-            long fees = (long) (grossAmount * 0.02) + 200L; // ₹100.00 + ₹2.00 = ₹102.00
-            long gst = (long) (fees * 0.18); // 18% GST on fee = ₹18.36
+            long fees = BigDecimal.valueOf(grossAmount)
+                    .multiply(BigDecimal.valueOf(0.02))
+                    .setScale(0, RoundingMode.HALF_UP)
+                    .longValue() + 200L;
+            long gst = BigDecimal.valueOf(fees)
+                    .multiply(BigDecimal.valueOf(0.18))
+                    .setScale(0, RoundingMode.HALF_UP)
+                    .longValue();
             long refunds = 0L;
             long netAmount = grossAmount - (fees + gst + refunds);
 
@@ -613,8 +638,14 @@ public class MerchantPlatformController {
     }
 
     @GetMapping("/team")
-    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getTeamMembers() {
-        List<Map<String, Object>> members = new ArrayList<>(teamMembersDb.values());
+    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getTeamMembers(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String prefix = merchantId + ":";
+        List<Map<String, Object>> members = teamMembersDb.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(prefix))
+                .map(Map.Entry::getValue)
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
         if (members.isEmpty()) {
             members.add(Map.of("email", "owner@company.com", "name", "Merchant Owner", "role", "OWNER", "status", "ACTIVE"));
         }
@@ -622,7 +653,10 @@ public class MerchantPlatformController {
     }
 
     @PostMapping("/team")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> inviteTeamMember(@RequestBody Map<String, String> request) {
+    public ResponseEntity<ApiResponse<Map<String, Object>>> inviteTeamMember(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, String> request) {
+        UUID merchantId = extractMerchantId(authHeader);
         String email = request.get("email");
         String role = request.get("role");
 
@@ -632,7 +666,7 @@ public class MerchantPlatformController {
                 "role", role != null ? role : "MEMBER",
                 "status", "INVITED"
         );
-        teamMembersDb.put(email != null ? email : UUID.randomUUID().toString(), member);
+        teamMembersDb.put(merchantId + ":" + (email != null ? email : UUID.randomUUID()), member);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(member));
     }
@@ -642,16 +676,45 @@ public class MerchantPlatformController {
     // =========================================================================
 
     private UUID extractMerchantId(String authHeader) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof UUID principalMerchantId) {
+            return principalMerchantId;
+        }
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            String token = authHeader.substring(7);
-            String merchantIdStr = jwtService.getMerchantIdFromToken(token);
-            if (merchantIdStr != null) {
-                try {
-                    return UUID.fromString(merchantIdStr);
-                } catch (IllegalArgumentException ignored) {}
+            String token = authHeader.substring(7).trim();
+            if (jwtService.validateToken(token)) {
+                String merchantIdStr = jwtService.getMerchantIdFromToken(token);
+                if (merchantIdStr != null) {
+                    try {
+                        return UUID.fromString(merchantIdStr);
+                    } catch (IllegalArgumentException ignored) {}
+                }
             }
         }
-        return UUID.fromString("2441365e-670a-4957-b3cd-fdf7375c8474");
+        throw new UnauthorizedException("Valid merchant authentication is required");
+    }
+
+    private UUID resolveOrCreateMerchantId(String email, String businessName) {
+        if (merchantRepository == null || email == null || email.isBlank()) {
+            return UUID.randomUUID();
+        }
+        return merchantRepository.findByEmail(email)
+                .map(Merchant::getId)
+                .orElseGet(() -> {
+                    Merchant merchant = Merchant.builder()
+                            .name(businessName != null && !businessName.isBlank() ? businessName : "FastPay Merchant")
+                            .email(email)
+                            .status("ACTIVE")
+                            .build();
+                    return merchantRepository.save(merchant).getId();
+                });
+    }
+
+    private String maskSecret(String secret) {
+        if (secret == null || secret.length() <= 8) {
+            return "****";
+        }
+        return secret.substring(0, 6) + "****" + secret.substring(secret.length() - 4);
     }
 
     private void logAuditAction(UUID merchantId, UUID userId, String userName, String action, String resourceType, String resourceId) {

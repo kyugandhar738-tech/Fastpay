@@ -65,7 +65,10 @@ public class Dispute {
     public Long getAmount() { return amount; }
     public String getReason() { return reason; }
     public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
     public Instant getResponseDeadline() { return responseDeadline; }
+    public Instant getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
 
     public static DisputeBuilder builder() { return new DisputeBuilder(); }
 

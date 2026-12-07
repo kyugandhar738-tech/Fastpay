@@ -21,10 +21,10 @@ public interface LedgerRepository extends JpaRepository<LedgerEntry, UUID> {
 
     Optional<LedgerEntry> findByLedgerEntryId(String ledgerEntryId);
 
-    @Query("SELECT COALESCE(SUM(l.netAmount), 0) FROM LedgerEntry l WHERE l.merchantId = :merchantId")
+    @Query("SELECT COALESCE(SUM(l.netAmount), 0) FROM LedgerEntry l WHERE l.merchantId = :merchantId AND l.type IN ('CREDIT', 'DEBIT', 'FEE', 'TAX', 'REFUND_DEBIT', 'REFUND_CREDIT')")
     Long calculateNetMerchantBalance(@Param("merchantId") UUID merchantId);
 
-    @Query("SELECT COALESCE(SUM(l.amount), 0) FROM LedgerEntry l WHERE l.merchantId = :merchantId AND l.type IN ('CREDIT', 'NET_SETTLEMENT')")
+    @Query("SELECT COALESCE(SUM(l.amount), 0) FROM LedgerEntry l WHERE l.merchantId = :merchantId AND l.type IN ('CREDIT', 'REFUND_CREDIT')")
     Long calculateTotalCredits(@Param("merchantId") UUID merchantId);
 
     @Query("SELECT COALESCE(SUM(l.amount), 0) FROM LedgerEntry l WHERE l.merchantId = :merchantId AND l.type IN ('DEBIT', 'FEE', 'TAX', 'REFUND_DEBIT')")

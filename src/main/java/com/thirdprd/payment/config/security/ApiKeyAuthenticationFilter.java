@@ -44,13 +44,21 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
 
             if (jwtService != null && jwtService.validateToken(token)) {
                 String merchantIdStr = jwtService.getMerchantIdFromToken(token);
-                java.util.UUID merchantId = (merchantIdStr != null) ? java.util.UUID.fromString(merchantIdStr) : java.util.UUID.fromString("2441365e-670a-4957-b3cd-fdf7375c8474");
-                MerchantAuthenticationToken authToken = new MerchantAuthenticationToken(
-                        merchantId,
-                        token,
-                        List.of(new SimpleGrantedAuthority("ROLE_MERCHANT"))
-                );
-                SecurityContextHolder.getContext().setAuthentication(authToken);
+                if (merchantIdStr != null && !merchantIdStr.isBlank()) {
+                    try {
+                        java.util.UUID merchantId = java.util.UUID.fromString(merchantIdStr);
+                        String role = jwtService.getRoleFromToken(token);
+                        String authority = "ROLE_" + (role != null && !role.isBlank() ? role.trim().toUpperCase() : "MERCHANT");
+                        MerchantAuthenticationToken authToken = new MerchantAuthenticationToken(
+                                merchantId,
+                                token,
+                                List.of(new SimpleGrantedAuthority(authority))
+                        );
+                        SecurityContextHolder.getContext().setAuthentication(authToken);
+                    } catch (IllegalArgumentException ignored) {
+                        // Invalid merchant UUID in token -> leave unauthenticated
+                    }
+                }
             } else {
                 Optional<MerchantApiKey> keyOptional = apiKeyRepository.findByKeyIdAndRevokedAtIsNull(token);
                 if (keyOptional.isPresent()) {

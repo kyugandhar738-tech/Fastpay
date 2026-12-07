@@ -2,10 +2,12 @@ package com.thirdprd.payment.ledger.service;
 
 import com.thirdprd.payment.ledger.entity.LedgerEntry;
 import com.thirdprd.payment.ledger.repository.LedgerRepository;
+import com.thirdprd.payment.merchant.repository.MerchantRepository;
 import com.thirdprd.payment.payment.entity.Payment;
 import com.thirdprd.payment.refund.entity.Refund;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,22 +24,30 @@ public class LedgerService {
 
     private final LedgerRepository ledgerRepository;
 
+    @Autowired(required = false)
+    private MerchantRepository merchantRepository;
+
     public LedgerService(LedgerRepository ledgerRepository) {
         this.ledgerRepository = ledgerRepository;
     }
 
     /**
-     * Record double-entry balanced ledger entries for a successful payment.
+     * Record ledger entries for a successful payment.
      * Generates:
-     * 1. CREDIT: Gross Payment Volume
-     * 2. FEE: Payment Processing Fee
-     * 3. TAX: GST on Processing Fee (18%)
-     * 4. NET_SETTLEMENT: Net funds credited to merchant balance
+     * 1. CREDIT: Gross Payment Volume (+gross)
+     * 2. FEE: Payment Processing Fee (-fee)
+     * 3. TAX: GST on Processing Fee (18%, -gst)
+     * 4. NET_SETTLEMENT: Informational net settlement credit (excluded from balance sum)
      */
     @Transactional
     public List<LedgerEntry> recordPaymentSuccess(Payment payment, BigDecimal feePercent) {
-        if (payment == null || payment.getId() == null) {
+        if (payment == null || payment.getId() == null || payment.getAmount() == null || payment.getAmount() <= 0) {
             return List.of();
+        }
+
+        UUID merchantId = payment.getMerchantId();
+        if (merchantRepository != null && merchantId != null) {
+            merchantRepository.findByIdForUpdate(merchantId);
         }
 
         // Avoid duplicate ledger entries for the same payment
@@ -47,7 +57,6 @@ public class LedgerService {
             return existing;
         }
 
-        UUID merchantId = payment.getMerchantId();
         Long grossPaise = payment.getAmount();
         BigDecimal effectiveFeeRate = feePercent != null ? feePercent : BigDecimal.valueOf(0.018); // Default 1.8%
 
@@ -152,8 +161,13 @@ public class LedgerService {
      */
     @Transactional
     public LedgerEntry recordRefund(Refund refund) {
-        if (refund == null || refund.getId() == null) {
+        if (refund == null || refund.getId() == null || refund.getAmount() == null || refund.getAmount() <= 0) {
             return null;
+        }
+
+        UUID merchantId = refund.getMerchantId();
+        if (merchantRepository != null && merchantId != null) {
+            merchantRepository.findByIdForUpdate(merchantId);
         }
 
         List<LedgerEntry> existing = ledgerRepository.findByRefundIdOrderByCreatedAtAsc(refund.getId());
@@ -161,7 +175,6 @@ public class LedgerService {
             return existing.get(0);
         }
 
-        UUID merchantId = refund.getMerchantId();
         Long currentBalance = ledgerRepository.calculateNetMerchantBalance(merchantId);
         long balanceAfter = (currentBalance != null ? currentBalance : 0L) - refund.getAmount();
 

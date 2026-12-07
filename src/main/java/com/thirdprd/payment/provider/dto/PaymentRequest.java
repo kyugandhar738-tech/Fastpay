@@ -13,6 +13,7 @@ public class PaymentRequest {
     private String method;
     private String vpa;
     private String upiFlow;
+    private String providerIdempotencyKey;
     private Map<String, Object> notes;
 
     public PaymentRequest() {
@@ -102,6 +103,14 @@ public class PaymentRequest {
         this.notes = notes;
     }
 
+    public String getProviderIdempotencyKey() {
+        return providerIdempotencyKey;
+    }
+
+    public void setProviderIdempotencyKey(String providerIdempotencyKey) {
+        this.providerIdempotencyKey = providerIdempotencyKey;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -115,6 +124,7 @@ public class PaymentRequest {
         private String method;
         private String vpa;
         private String upiFlow;
+        private String providerIdempotencyKey;
         private Map<String, Object> notes;
 
         public Builder paymentId(UUID paymentId) {
@@ -157,13 +167,20 @@ public class PaymentRequest {
             return this;
         }
 
+        public Builder providerIdempotencyKey(String providerIdempotencyKey) {
+            this.providerIdempotencyKey = providerIdempotencyKey;
+            return this;
+        }
+
         public Builder notes(Map<String, Object> notes) {
             this.notes = notes;
             return this;
         }
 
         public PaymentRequest build() {
-            return new PaymentRequest(paymentId, orderId, merchantId, amount, currency, method, vpa, upiFlow, notes);
+            PaymentRequest req = new PaymentRequest(paymentId, orderId, merchantId, amount, currency, method, vpa, upiFlow, notes);
+            req.setProviderIdempotencyKey(providerIdempotencyKey);
+            return req;
         }
     }
 }

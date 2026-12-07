@@ -56,6 +56,7 @@ class RefundServiceTest {
                 .build();
 
         when(paymentRepository.findByIdAndMerchantId(paymentId, merchantId)).thenReturn(Optional.of(testPayment));
+        when(paymentRepository.findByIdAndMerchantIdForUpdate(paymentId, merchantId)).thenReturn(Optional.of(testPayment));
         when(refundRepository.save(any(Refund.class))).thenAnswer(inv -> inv.getArgument(0));
     }
 

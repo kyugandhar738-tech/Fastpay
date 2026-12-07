@@ -74,6 +74,8 @@ public class PaymentEventPublisher {
 
         try {
             rabbitTemplate.convertAndSend(RabbitMQConfig.EXCHANGE_NAME, routingKey, payload);
+            // Notify local AFTER_COMMIT listeners (such as SSE push emitters) once broker publish succeeds
+            applicationEventPublisher.publishEvent(payload);
         } catch (Exception e) {
             log.error("Failed to publish event to RabbitMQ broker (routingKey: {}): {}", routingKey, e.getMessage(), e);
             throw new ServiceUnavailableException("Message broker (RabbitMQ) is unavailable for distributed event delivery: " + e.getMessage());

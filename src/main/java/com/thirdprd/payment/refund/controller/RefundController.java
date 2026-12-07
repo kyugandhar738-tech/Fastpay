@@ -45,9 +45,10 @@ public class RefundController {
         String requestHash = idempotencyService.computeHash("refund_" + paymentId + "_" + requestJsonPayload);
 
         boolean holdingLock = false;
+        boolean reservedProcessingRecord = false;
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<IdempotencyKey> existing = idempotencyService.checkIdempotency(merchantId, idempotencyKey, requestHash);
-            if (existing.isPresent()) {
+            if (existing.isPresent() && existing.get().getResponseBody() != null && existing.get().getStatusCode() != null) {
                 Object cachedObj = objectMapper.readValue(existing.get().getResponseBody(), Object.class);
                 return ResponseEntity.status(existing.get().getStatusCode())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -57,7 +58,7 @@ public class RefundController {
             holdingLock = idempotencyService.acquireIdempotencyLock(merchantId, idempotencyKey, 30);
             if (!holdingLock) {
                 Optional<IdempotencyKey> completedRecord = idempotencyService.waitForCompletedRecord(merchantId, idempotencyKey, requestHash, 5000);
-                if (completedRecord.isPresent()) {
+                if (completedRecord.isPresent() && completedRecord.get().getResponseBody() != null && completedRecord.get().getStatusCode() != null) {
                     Object cachedObj = objectMapper.readValue(completedRecord.get().getResponseBody(), Object.class);
                     return ResponseEntity.status(completedRecord.get().getStatusCode())
                             .contentType(MediaType.APPLICATION_JSON)
@@ -66,16 +67,24 @@ public class RefundController {
                 holdingLock = idempotencyService.acquireIdempotencyLock(merchantId, idempotencyKey, 30);
             }
 
-            if (holdingLock) {
-                Optional<IdempotencyKey> recordAfterLock = idempotencyService.checkIdempotency(merchantId, idempotencyKey, requestHash);
-                if (recordAfterLock.isPresent()) {
-                    idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
-                    holdingLock = false;
-                    Object cachedObj = objectMapper.readValue(recordAfterLock.get().getResponseBody(), Object.class);
-                    return ResponseEntity.status(recordAfterLock.get().getStatusCode())
+            reservedProcessingRecord = idempotencyService.tryAcquireProcessingRecord(merchantId, idempotencyKey, requestHash);
+            if (!reservedProcessingRecord) {
+                Optional<IdempotencyKey> completedRecord = idempotencyService.waitForCompletedRecord(merchantId, idempotencyKey, requestHash, 5000);
+                if (completedRecord.isPresent() && completedRecord.get().getResponseBody() != null && completedRecord.get().getStatusCode() != null) {
+                    if (holdingLock) {
+                        idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
+                        holdingLock = false;
+                    }
+                    Object cachedObj = objectMapper.readValue(completedRecord.get().getResponseBody(), Object.class);
+                    return ResponseEntity.status(completedRecord.get().getStatusCode())
                             .contentType(MediaType.APPLICATION_JSON)
                             .body(cachedObj);
                 }
+                if (holdingLock) {
+                    idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);
+                }
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(ApiResponse.error("IDEMPOTENCY_IN_PROGRESS", "A refund request with this Idempotency-Key is currently processing"));
             }
         }
 
@@ -85,6 +94,11 @@ public class RefundController {
             String responseJson = objectMapper.writeValueAsString(apiResponse);
             idempotencyService.saveIdempotencyRecord(merchantId, idempotencyKey, requestHash, responseJson, HttpStatus.CREATED.value());
             return ResponseEntity.status(HttpStatus.CREATED).body(apiResponse);
+        } catch (Exception ex) {
+            if (reservedProcessingRecord) {
+                idempotencyService.clearUnfinishedProcessingRecord(merchantId, idempotencyKey);
+            }
+            throw ex;
         } finally {
             if (holdingLock && idempotencyKey != null && !idempotencyKey.isBlank()) {
                 idempotencyService.releaseIdempotencyLock(merchantId, idempotencyKey);

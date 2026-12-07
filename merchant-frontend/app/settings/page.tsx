@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CreditCard,
   Smartphone,
@@ -13,10 +13,12 @@ import {
   Share2,
   Info
 } from 'lucide-react';
+import { API_BASE_URL } from '@/lib/api';
 
 export default function SettingsPaymentMethodsPage() {
   const [activeSubTab, setActiveSubTab] = useState<'cards' | 'upi' | 'netbanking' | 'wallets' | 'emi'>('upi');
   const [savedMessage, setSavedMessage] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [upiEnabled, setUpiEnabled] = useState(() => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('fastpay_merchant_upi_enabled');
@@ -39,12 +41,65 @@ export default function SettingsPaymentMethodsPage() {
     return 'fastpay@okaxis';
   });
 
-  const handleSave = () => {
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? sessionStorage.getItem('fastpay_merchant_key') : null;
+    if (!token) return;
+
+    fetch(`${API_BASE_URL}/api/v1/merchant/payment-methods`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!json?.success || !Array.isArray(json.data)) return;
+        const upiConfig = json.data.find((m: any) => m.method === 'UPI');
+        if (!upiConfig) return;
+        setUpiEnabled(upiConfig.status === 'ENABLED');
+        if (upiConfig.configuration) {
+          try {
+            const parsed = JSON.parse(upiConfig.configuration);
+            if (parsed.displayName) setDisplayName(parsed.displayName);
+            if (parsed.vpa) setVpa(parsed.vpa);
+          } catch {
+            // Ignore malformed JSON configuration
+          }
+        }
+      })
+      .catch(() => {
+        // Keep localStorage state if backend is unreachable
+      });
+  }, []);
+
+  const handleSave = async () => {
+    setSaveError(null);
     if (typeof window !== 'undefined') {
       localStorage.setItem('fastpay_merchant_vpa', vpa);
       localStorage.setItem('fastpay_merchant_display_name', displayName);
       localStorage.setItem('fastpay_merchant_upi_enabled', String(upiEnabled));
     }
+
+    const token = typeof window !== 'undefined' ? sessionStorage.getItem('fastpay_merchant_key') : null;
+    if (token) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/v1/merchant/payment-methods`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            method: 'UPI',
+            status: upiEnabled ? 'ENABLED' : 'DISABLED',
+            configuration: JSON.stringify({ displayName, vpa }),
+          }),
+        });
+        if (!res.ok) {
+          setSaveError('Saved locally, but failed to persist UPI settings to the server.');
+        }
+      } catch {
+        setSaveError('Saved locally; server unreachable.');
+      }
+    }
+
     setSavedMessage(true);
     setTimeout(() => setSavedMessage(false), 3000);
   };
@@ -61,6 +116,11 @@ export default function SettingsPaymentMethodsPage() {
         <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold rounded-lg flex items-center space-x-2">
           <span className="font-bold">✓</span>
           <span>UPI configuration and settlement VPA updated successfully!</span>
+        </div>
+      )}
+      {saveError && (
+        <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold rounded-lg">
+          {saveError}
         </div>
       )}
 
