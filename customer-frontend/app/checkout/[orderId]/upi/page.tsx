@@ -129,7 +129,7 @@ export default function UpiPaymentPage() {
             currentPayment = JSON.parse(stored);
           } else {
             const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
-            currentPayment = await createPayment(targetOrderId, 'UPI', { amount: currentAmount });
+            currentPayment = await createPayment(targetOrderId, 'UPI', { amount: currentAmount, initialQrOnly: true });
           }
         }
 
@@ -182,7 +182,7 @@ export default function UpiPaymentPage() {
     const amountToPay = payment?.amount || orderAmountPaise || 700000;
     try {
       const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
-      const pay = await createPayment(targetOrderId, 'UPI', { vpa: vpaInput, amount: amountToPay });
+      const pay = await createPayment(targetOrderId, 'UPI', { vpa: vpaInput, amount: amountToPay, confirm: true });
       if (typeof window !== 'undefined') {
         sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(pay));
         sessionStorage.setItem(`payment_${pay.id}`, JSON.stringify(pay));

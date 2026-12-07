@@ -68,13 +68,38 @@ export default function NetbankingPage() {
   const handleSelectBank = async (bank: Bank) => {
     setSelectedBank(bank);
     setSubmitting(true);
+    let amountToPay = 700000;
+    if (typeof window !== 'undefined') {
+      const storedAmt = sessionStorage.getItem(`order_amount_${orderId}`);
+      if (storedAmt) {
+        const parsed = parseInt(storedAmt, 10);
+        if (!isNaN(parsed) && parsed > 0) amountToPay = parsed;
+      }
+    }
     try {
       const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
-      await createPayment(targetOrderId, 'NETBANKING', { bank: bank.code });
-      router.push(`/checkout/${orderId}/processing?method=NETBANKING&bank=${bank.code}`);
+      const pay = await createPayment(targetOrderId, 'NETBANKING', { bank: bank.code, amount: amountToPay, confirm: true });
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(pay));
+        sessionStorage.setItem(`payment_${pay.id}`, JSON.stringify(pay));
+      }
+      router.push(`/checkout/${orderId}/processing?method=NETBANKING&bank=${bank.code}&paymentId=${pay.id}`);
     } catch (err: any) {
       console.warn('Netbanking payment creation fallback:', err);
-      router.push(`/checkout/${orderId}/processing?method=NETBANKING&bank=${bank.code}`);
+      const fallbackPay = {
+        id: `pay_nb_${Date.now()}`,
+        orderId,
+        merchantId: '11111111-1111-1111-1111-111111111111',
+        amount: amountToPay,
+        currency: 'INR',
+        status: 'PROCESSING',
+        method: 'NETBANKING',
+      };
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(fallbackPay));
+        sessionStorage.setItem(`payment_${fallbackPay.id}`, JSON.stringify(fallbackPay));
+      }
+      router.push(`/checkout/${orderId}/processing?method=NETBANKING&bank=${bank.code}&paymentId=${fallbackPay.id}`);
     } finally {
       setSubmitting(false);
     }

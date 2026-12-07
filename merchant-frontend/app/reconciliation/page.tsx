@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { RefreshCcw, CheckCircle2, AlertTriangle, ShieldCheck, Clock, FileCheck } from 'lucide-react';
+import { API_BASE_URL, getMerchantAuthHeaders } from '@/lib/api';
 
 export default function ReconciliationPage() {
   const [loading, setLoading] = useState(false);
@@ -10,8 +11,9 @@ export default function ReconciliationPage() {
   const handleTriggerReconciliation = async () => {
     try {
       setLoading(true);
-      const res = await fetch('http://localhost:8080/api/v1/reconciliation/run', {
+      const res = await fetch(`${API_BASE_URL}/api/v1/reconciliation/run`, {
         method: 'POST',
+        headers: getMerchantAuthHeaders(),
       });
       const json = await res.json();
       if (json.success) {

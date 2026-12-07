@@ -1,7 +1,11 @@
 package com.thirdprd.payment.payment.event;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.thirdprd.payment.common.exception.ServiceUnavailableException;
 import com.thirdprd.payment.config.RabbitMQConfig;
+import com.thirdprd.payment.outbox.entity.OutboxEvent;
+import com.thirdprd.payment.outbox.repository.OutboxEventRepository;
+import com.thirdprd.payment.outbox.service.OutboxRelayScheduler;
 import com.thirdprd.payment.webhook.event.WebhookReceivedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,6 +15,10 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.UUID;
 
 @Component
 public class PaymentEventPublisher {
@@ -20,6 +28,15 @@ public class PaymentEventPublisher {
     private final RabbitTemplate rabbitTemplate;
     private final ApplicationEventPublisher applicationEventPublisher;
     private final Environment environment;
+
+    @Autowired(required = false)
+    private OutboxEventRepository outboxEventRepository;
+
+    @Autowired(required = false)
+    private OutboxRelayScheduler outboxRelayScheduler;
+
+    @Autowired(required = false)
+    private ObjectMapper objectMapper;
 
     public PaymentEventPublisher(@Autowired(required = false) RabbitTemplate rabbitTemplate,
                                  ApplicationEventPublisher applicationEventPublisher,
@@ -50,6 +67,32 @@ public class PaymentEventPublisher {
     }
 
     private void publishEventInternal(String routingKey, Object payload) {
+        if (outboxEventRepository != null && objectMapper != null) {
+            try {
+                String json = objectMapper.writeValueAsString(payload);
+                OutboxEvent saved = outboxEventRepository.save(
+                        new OutboxEvent(payload.getClass().getName(), routingKey, json));
+                UUID outboxId = saved.getId();
+
+                if (outboxRelayScheduler != null) {
+                    if (TransactionSynchronizationManager.isActualTransactionActive()
+                            && TransactionSynchronizationManager.isSynchronizationActive()) {
+                        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                            @Override
+                            public void afterCommit() {
+                                outboxRelayScheduler.dispatchById(outboxId);
+                            }
+                        });
+                    } else {
+                        outboxRelayScheduler.dispatchById(outboxId);
+                    }
+                }
+                return;
+            } catch (Exception outboxEx) {
+                log.warn("[OUTBOX] Failed to enqueue outbox event for {}: {}", routingKey, outboxEx.getMessage());
+            }
+        }
+
         boolean isTestProfile = environment.acceptsProfiles(Profiles.of("test"));
 
         if (isTestProfile) {

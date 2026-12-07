@@ -3,7 +3,13 @@ package com.thirdprd.payment;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.thirdprd.payment.common.enums.PaymentStatus;
 import com.thirdprd.payment.config.security.JwtService;
+import com.thirdprd.payment.ledger.entity.LedgerEntry;
+import com.thirdprd.payment.ledger.repository.LedgerRepository;
 import com.thirdprd.payment.ledger.service.LedgerService;
+import com.thirdprd.payment.outbox.entity.OutboxEvent;
+import com.thirdprd.payment.outbox.repository.OutboxEventRepository;
+import com.thirdprd.payment.payment.event.PaymentCreatedEvent;
+import com.thirdprd.payment.payment.event.PaymentEventPublisher;
 import com.thirdprd.payment.merchant.entity.Merchant;
 import com.thirdprd.payment.merchant.entity.MerchantApiKey;
 import com.thirdprd.payment.merchant.repository.MerchantApiKeyRepository;
@@ -58,6 +64,15 @@ class AuditSecurityAndLedgerFixesIntegrationTest {
 
     @Autowired
     private LedgerService ledgerService;
+
+    @Autowired
+    private LedgerRepository ledgerRepository;
+
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
+
+    @Autowired
+    private PaymentEventPublisher paymentEventPublisher;
 
     @Autowired
     private JwtService jwtService;
@@ -196,6 +211,36 @@ class AuditSecurityAndLedgerFixesIntegrationTest {
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].secret", containsString("****")));
+    }
+
+    @Test
+    void testOutboxPersistsAndPublishesEventAndLedgerEntriesAreImmutable() {
+        long beforeCount = outboxEventRepository.count();
+        PaymentCreatedEvent evt = new PaymentCreatedEvent(
+                UUID.randomUUID(), UUID.randomUUID(), merchantA.getId(), 50000L, "INR");
+        paymentEventPublisher.publishPaymentCreated(evt);
+
+        assertTrue(outboxEventRepository.count() > beforeCount, "Outbox event must be persisted in PostgreSQL");
+        OutboxEvent latest = outboxEventRepository.findAll().stream()
+                .reduce((first, second) -> second)
+                .orElseThrow();
+        assertEquals("PUBLISHED", latest.getStatus(), "Outbox event must be marked PUBLISHED after dispatch");
+
+        Payment payment = Payment.builder()
+                .id(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .merchantId(merchantA.getId())
+                .amount(25000L)
+                .currency("INR")
+                .status(PaymentStatus.SUCCESS)
+                .method("UPI")
+                .build();
+        java.util.List<LedgerEntry> entries = ledgerService.recordPaymentSuccess(payment, null);
+        assertFalse(entries.isEmpty());
+        LedgerEntry entry = entries.get(0);
+        entry.setAmount(999999L);
+        assertThrows(Exception.class, () -> ledgerRepository.saveAndFlush(entry),
+                "Posted ledger entries must be immutable and reject updates");
     }
 }
 

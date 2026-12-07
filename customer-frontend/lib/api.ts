@@ -83,12 +83,21 @@ export async function createOrder(amountPaise: number, currency: string = 'INR',
   return json.data;
 }
 
+function normalizePayment(payment: any): PaymentResponse {
+  if (payment && payment.status === 'CAPTURED') {
+    return { ...payment, status: 'SUCCESS' };
+  }
+  return payment;
+}
+
 export async function getOrder(orderId: string, apiKey?: string): Promise<OrderResponse> {
-  const res = await fetch(`${BASE_URL}/api/v1/orders/${orderId}`, {
+  const auth = getAuthHeader(apiKey);
+  const endpoint = auth
+    ? `${BASE_URL}/api/v1/orders/${orderId}`
+    : `${BASE_URL}/api/v1/checkout-session/orders/${orderId}`;
+  const res = await fetch(endpoint, {
     method: 'GET',
-    headers: {
-      'Authorization': getAuthHeader(apiKey),
-    },
+    headers: auth ? { 'Authorization': auth } : {},
   });
   const json: ApiResponse<OrderResponse> = await res.json();
   if (!res.ok || !json.success || !json.data) {
@@ -105,13 +114,20 @@ export async function createPayment(
   apiKey?: string
 ): Promise<PaymentResponse> {
   const key = idempotencyKey || `idem_${orderId}_${method}_${Date.now()}`;
-  const res = await fetch(`${BASE_URL}/api/v1/payments`, {
+  const auth = getAuthHeader(apiKey);
+  const endpoint = auth
+    ? `${BASE_URL}/api/v1/payments`
+    : `${BASE_URL}/api/v1/checkout-session/payments`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Idempotency-Key': key,
+  };
+  if (auth) {
+    headers['Authorization'] = auth;
+  }
+  const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': getAuthHeader(apiKey),
-      'Idempotency-Key': key,
-    },
+    headers,
     body: JSON.stringify({
       orderId,
       method,
@@ -122,21 +138,23 @@ export async function createPayment(
   if (!res.ok || !json.success || !json.data) {
     throw new Error(json.error?.message || 'Failed to initiate payment');
   }
-  return json.data;
+  return normalizePayment(json.data);
 }
 
 export async function getPayment(paymentId: string, apiKey?: string): Promise<PaymentResponse> {
-  const res = await fetch(`${BASE_URL}/api/v1/payments/${paymentId}`, {
+  const auth = getAuthHeader(apiKey);
+  const endpoint = auth
+    ? `${BASE_URL}/api/v1/payments/${paymentId}`
+    : `${BASE_URL}/api/v1/checkout-session/payments/${paymentId}`;
+  const res = await fetch(endpoint, {
     method: 'GET',
-    headers: {
-      'Authorization': getAuthHeader(apiKey),
-    },
+    headers: auth ? { 'Authorization': auth } : {},
   });
   const json: ApiResponse<PaymentResponse> = await res.json();
   if (!res.ok || !json.success || !json.data) {
     throw new Error(json.error?.message || 'Failed to fetch payment status');
   }
-  return json.data;
+  return normalizePayment(json.data);
 }
 
 export async function createRefund(

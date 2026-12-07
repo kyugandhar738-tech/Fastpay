@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Play, RotateCcw, AlertTriangle, Clock, Zap, CheckCircle, ShieldAlert, Cpu } from 'lucide-react';
+import { API_BASE_URL, getMerchantAuthHeaders } from '@/lib/api';
 
 interface SimulationItem {
   providerCode: string;
@@ -24,7 +25,9 @@ export default function SimulationsPage() {
   const fetchSimulations = async () => {
     try {
       setLoading(true);
-      const res = await fetch('http://localhost:8080/api/v1/admin/simulations');
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/simulations`, {
+        headers: getMerchantAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success && json.data) {
         setSimulations(json.data);
@@ -42,9 +45,9 @@ export default function SimulationsPage() {
 
   const handleApplySimulation = async () => {
     try {
-      const res = await fetch(`http://localhost:8080/api/v1/admin/simulations/${selectedProvider}`, {
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/simulations/${selectedProvider}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getMerchantAuthHeaders(true),
         body: JSON.stringify({
           simulationMode: mode,
           injectedLatencyMs: Number(latency),
@@ -64,8 +67,9 @@ export default function SimulationsPage() {
 
   const handleResetAll = async () => {
     try {
-      const res = await fetch('http://localhost:8080/api/v1/admin/simulations/reset', {
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/simulations/reset`, {
         method: 'POST',
+        headers: getMerchantAuthHeaders(),
       });
       if (res.ok) {
         setActionMessage('All mock providers reset to NORMAL operating mode!');

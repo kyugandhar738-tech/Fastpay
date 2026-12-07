@@ -13,7 +13,28 @@ export default function SuccessPage() {
   const orderId = (params?.orderId as string) || 'demo';
   const paymentIdParam = searchParams?.get('paymentId');
 
-  const [payment, setPayment] = useState<PaymentResponse | null>(null);
+  const [payment, setPayment] = useState<PaymentResponse | null>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = sessionStorage.getItem(`payment_${orderId}`);
+      if (stored) {
+        try {
+          return JSON.parse(stored);
+        } catch {}
+      }
+    }
+    return null;
+  });
+
+  const [fallbackAmountPaise] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const storedAmt = sessionStorage.getItem(`order_amount_${orderId}`);
+      if (storedAmt) {
+        const parsed = parseInt(storedAmt, 10);
+        if (!isNaN(parsed) && parsed > 0) return parsed;
+      }
+    }
+    return 700000;
+  });
 
   useEffect(() => {
     if (paymentIdParam) {
@@ -21,11 +42,11 @@ export default function SuccessPage() {
         .then(setPayment)
         .catch((err) => {
           console.warn('Error fetching payment for success screen:', err);
-          setPayment({
+          setPayment((prev) => prev || {
             id: paymentIdParam,
             orderId: orderId,
             merchantId: '11111111-1111-1111-1111-111111111111',
-            amount: 700000,
+            amount: fallbackAmountPaise,
             currency: 'INR',
             status: 'SUCCESS',
             provider: 'MOCK_PROVIDER',
@@ -34,9 +55,9 @@ export default function SuccessPage() {
           });
         });
     }
-  }, [paymentIdParam, orderId]);
+  }, [paymentIdParam, orderId, fallbackAmountPaise]);
 
-  const amountPaise = payment?.amount || 700000;
+  const amountPaise = payment?.amount || fallbackAmountPaise || 700000;
   const formattedAmount = (amountPaise / 100).toLocaleString('en-IN', {
     style: 'currency',
     currency: 'INR',

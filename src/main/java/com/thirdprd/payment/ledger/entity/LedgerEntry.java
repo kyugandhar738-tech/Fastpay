@@ -57,6 +57,11 @@ public class LedgerEntry {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
+    @PreUpdate
+    protected void preventMutation() {
+        throw new UnsupportedOperationException("Posted ledger entries are immutable; post a reversal entry instead.");
+    }
+
     public LedgerEntry() {}
 
     public LedgerEntry(UUID id, String ledgerEntryId, UUID merchantId, UUID paymentId, UUID orderId, UUID refundId,

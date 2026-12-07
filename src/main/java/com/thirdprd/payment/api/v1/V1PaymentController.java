@@ -83,6 +83,8 @@ public class V1PaymentController {
         Instant now = Instant.now();
         Instant expiresAt = now.plusSeconds(300); // 5 minutes
         String intentUri = String.format("upi://pay?pa=merchant@fastpay&pn=FastPay%%20Store&am=%.2f&tr=%s&cu=INR", amount / 100.0, payId);
+        boolean initialQrOnly = Boolean.TRUE.equals(req.get("initialQrOnly"));
+        String status = initialQrOnly ? "PENDING" : "CAPTURED";
 
         Map<String, Object> payData = new HashMap<>();
         payData.put("id", payId);
@@ -90,7 +92,7 @@ public class V1PaymentController {
         payData.put("merchantId", DEFAULT_MERCHANT_ID);
         payData.put("amount", amount);
         payData.put("currency", "INR");
-        payData.put("status", "CAPTURED");
+        payData.put("status", status);
         payData.put("method", method);
         payData.put("intentUri", intentUri);
         payData.put("createdAt", now.toString());

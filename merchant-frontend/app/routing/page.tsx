@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Sliders, Shield, ArrowRight, Plus, RefreshCw, CheckCircle2, Zap } from 'lucide-react';
+import { API_BASE_URL, getMerchantAuthHeaders } from '@/lib/api';
 
 interface RoutingRule {
   id: string;
@@ -32,7 +33,9 @@ export default function RoutingPage() {
   const fetchRules = async () => {
     try {
       setLoading(true);
-      const res = await fetch('http://localhost:8080/api/v1/routing/rules');
+      const res = await fetch(`${API_BASE_URL}/api/v1/routing/rules`, {
+        headers: getMerchantAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success && json.data) {
         setRules(json.data);
@@ -62,9 +65,9 @@ export default function RoutingPage() {
         isActive: true,
       };
 
-      const res = await fetch('http://localhost:8080/api/v1/routing/rules', {
+      const res = await fetch(`${API_BASE_URL}/api/v1/routing/rules`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getMerchantAuthHeaders(true),
         body: JSON.stringify(payload),
       });
       if (res.ok) {

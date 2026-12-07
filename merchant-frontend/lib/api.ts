@@ -57,13 +57,25 @@ export interface RefundResponse {
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 const BASE_URL = API_BASE_URL;
 
-function getAuthHeader(customKey?: string): string {
+export function getAuthHeader(customKey?: string): string {
   if (customKey) return `Bearer ${customKey}`;
   if (typeof window !== 'undefined') {
     const storedKey = sessionStorage.getItem('fastpay_merchant_key');
     if (storedKey) return `Bearer ${storedKey}`;
   }
   return '';
+}
+
+export function getMerchantAuthHeaders(includeJsonContentType = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const auth = getAuthHeader();
+  if (auth) {
+    headers['Authorization'] = auth;
+  }
+  return headers;
 }
 
 function checkAuthResponse(res: Response) {

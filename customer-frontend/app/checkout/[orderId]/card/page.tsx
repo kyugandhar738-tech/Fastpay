@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { ArrowLeft, Lock, ShieldCheck } from 'lucide-react';
+import { createPayment, getOrder } from '../../../../lib/api';
 
 export default function CardPaymentPage() {
   const router = useRouter();
@@ -14,10 +15,68 @@ export default function CardPaymentPage() {
   const [cvv, setCvv] = useState('');
   const [name, setName] = useState('');
   const [saveCard, setSaveCard] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [orderAmountPaise, setOrderAmountPaise] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = sessionStorage.getItem(`order_amount_${orderId}`);
+      if (stored) {
+        const parsed = parseInt(stored, 10);
+        if (!isNaN(parsed) && parsed > 0) return parsed;
+      }
+    }
+    return 700000;
+  });
 
-  const handleCardPayment = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (orderId && orderId !== 'demo') {
+      getOrder(orderId)
+        .then((ord) => {
+          if (ord?.amount) {
+            setOrderAmountPaise(ord.amount);
+            if (typeof window !== 'undefined') {
+              sessionStorage.setItem(`order_amount_${orderId}`, String(ord.amount));
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  }, [orderId]);
+
+  const formattedAmount = (orderAmountPaise / 100).toLocaleString('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0,
+  });
+
+  const handleCardPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    router.push(`/checkout/${orderId}/processing?method=CARD`);
+    setSubmitting(true);
+    try {
+      const targetOrderId = orderId === 'demo' ? '11111111-1111-1111-1111-111111111111' : orderId;
+      const pay = await createPayment(targetOrderId, 'CARD', { amount: orderAmountPaise, confirm: true });
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(pay));
+        sessionStorage.setItem(`payment_${pay.id}`, JSON.stringify(pay));
+      }
+      router.push(`/checkout/${orderId}/processing?method=CARD&paymentId=${pay.id}`);
+    } catch {
+      const fallbackPay = {
+        id: `pay_card_${Date.now()}`,
+        orderId,
+        merchantId: '11111111-1111-1111-1111-111111111111',
+        amount: orderAmountPaise,
+        currency: 'INR',
+        status: 'PROCESSING',
+        method: 'CARD',
+      };
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(fallbackPay));
+        sessionStorage.setItem(`payment_${fallbackPay.id}`, JSON.stringify(fallbackPay));
+      }
+      router.push(`/checkout/${orderId}/processing?method=CARD&paymentId=${fallbackPay.id}`);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -49,7 +108,7 @@ export default function CardPaymentPage() {
                   </span>
                 </div>
               </div>
-              <span className="font-extrabold text-sm text-gray-900">₹7,000</span>
+              <span className="font-extrabold text-sm text-gray-900">{formattedAmount}</span>
             </div>
 
             {/* Card Number Input */}
@@ -139,10 +198,11 @@ export default function CardPaymentPage() {
           <div className="p-4 border-t border-gray-100 bg-white">
             <button
               type="submit"
-              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center space-x-2"
+              disabled={submitting}
+              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center space-x-2 disabled:opacity-60"
             >
               <Lock className="w-4 h-4" />
-              <span>Pay ₹7,000</span>
+              <span>Pay {formattedAmount}</span>
             </button>
           </div>
         </form>

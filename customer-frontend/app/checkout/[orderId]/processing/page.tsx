@@ -16,7 +16,27 @@ export default function ProcessingPage() {
   const orderId = (params?.orderId as string) || 'demo';
   const paymentIdParam = searchParams?.get('paymentId');
 
-  const [payment, setPayment] = useState<PaymentResponse | null>(null);
+  const [payment, setPayment] = useState<PaymentResponse | null>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = sessionStorage.getItem(`payment_${orderId}`);
+      if (stored) {
+        try {
+          return JSON.parse(stored);
+        } catch {}
+      }
+    }
+    return null;
+  });
+  const [fallbackAmountPaise] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const storedAmt = sessionStorage.getItem(`order_amount_${orderId}`);
+      if (storedAmt) {
+        const parsed = parseInt(storedAmt, 10);
+        if (!isNaN(parsed) && parsed > 0) return parsed;
+      }
+    }
+    return 700000;
+  });
   const [timeLeft, setTimeLeft] = useState<number>(FIVE_MINUTES_SECONDS);
   const [isExpired, setIsExpired] = useState<boolean>(false);
 
@@ -123,7 +143,7 @@ export default function ProcessingPage() {
   const seconds = timeLeft % 60;
   const formattedTimer = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 
-  const amountPaise = payment?.amount || 10000;
+  const amountPaise = payment?.amount || fallbackAmountPaise || 700000;
   const formattedAmount = (amountPaise / 100).toLocaleString('en-IN', {
     style: 'currency',
     currency: 'INR',

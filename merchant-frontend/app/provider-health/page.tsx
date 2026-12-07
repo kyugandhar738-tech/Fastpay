@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Activity, ShieldCheck, AlertOctagon, CheckCircle2, Clock, Zap, RefreshCw } from 'lucide-react';
+import { API_BASE_URL, getMerchantAuthHeaders } from '@/lib/api';
 
 interface ProviderTelemetry {
   providerCode: string;
@@ -24,7 +25,9 @@ export default function ProviderHealthPage() {
 
   const fetchHealth = async () => {
     try {
-      const res = await fetch('http://localhost:8080/api/v1/routing/providers/health');
+      const res = await fetch(`${API_BASE_URL}/api/v1/routing/providers/health`, {
+        headers: getMerchantAuthHeaders(),
+      });
       const json = await res.json();
       if (json.success && json.data) {
         setTelemetry(json.data);
