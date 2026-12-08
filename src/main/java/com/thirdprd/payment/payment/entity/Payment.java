@@ -72,6 +72,12 @@ public class Payment {
     @Column(name = "version", nullable = false)
     private Long version = 0L;
 
+    @Column(name = "reconciliation_attempts", nullable = false)
+    private int reconciliationAttempts = 0;
+
+    @Column(name = "next_retry_at")
+    private Instant nextRetryAt;
+
     public Payment() {
     }
 
@@ -247,6 +253,22 @@ public class Payment {
 
     public void setVersion(Long version) {
         this.version = version;
+    }
+
+    public int getReconciliationAttempts() {
+        return reconciliationAttempts;
+    }
+
+    public void setReconciliationAttempts(int reconciliationAttempts) {
+        this.reconciliationAttempts = reconciliationAttempts;
+    }
+
+    public Instant getNextRetryAt() {
+        return nextRetryAt;
+    }
+
+    public void setNextRetryAt(Instant nextRetryAt) {
+        this.nextRetryAt = nextRetryAt;
     }
 
     public static class PaymentBuilder {

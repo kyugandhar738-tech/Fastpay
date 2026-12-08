@@ -15,11 +15,16 @@ public class ProviderResponse {
     private String vpa;
     private String intentUri;
     private String qrCodeBase64;
+    private ProviderErrorCategory errorCategory;
 
     public ProviderResponse() {
     }
 
     public ProviderResponse(boolean success, String providerPaymentId, String providerName, PaymentStatus status, String errorCode, String errorDescription, String rawProviderPayload, String upiReferenceId, String vpa, String intentUri, String qrCodeBase64) {
+        this(success, providerPaymentId, providerName, status, errorCode, errorDescription, rawProviderPayload, upiReferenceId, vpa, intentUri, qrCodeBase64, null);
+    }
+
+    public ProviderResponse(boolean success, String providerPaymentId, String providerName, PaymentStatus status, String errorCode, String errorDescription, String rawProviderPayload, String upiReferenceId, String vpa, String intentUri, String qrCodeBase64, ProviderErrorCategory errorCategory) {
         this.success = success;
         this.providerPaymentId = providerPaymentId;
         this.providerName = providerName;
@@ -31,6 +36,7 @@ public class ProviderResponse {
         this.vpa = vpa;
         this.intentUri = intentUri;
         this.qrCodeBase64 = qrCodeBase64;
+        this.errorCategory = errorCategory;
     }
 
     public String getProviderName() {
@@ -121,6 +127,17 @@ public class ProviderResponse {
         this.qrCodeBase64 = qrCodeBase64;
     }
 
+    public ProviderErrorCategory getErrorCategory() {
+        if (errorCategory != null) {
+            return errorCategory;
+        }
+        return com.thirdprd.payment.provider.ProviderErrorNormalizer.normalize(success, errorCode, errorDescription, null);
+    }
+
+    public void setErrorCategory(ProviderErrorCategory errorCategory) {
+        this.errorCategory = errorCategory;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -137,6 +154,7 @@ public class ProviderResponse {
         private String vpa;
         private String intentUri;
         private String qrCodeBase64;
+        private ProviderErrorCategory errorCategory;
 
         public Builder success(boolean success) {
             this.success = success;
@@ -193,8 +211,13 @@ public class ProviderResponse {
             return this;
         }
 
+        public Builder errorCategory(ProviderErrorCategory errorCategory) {
+            this.errorCategory = errorCategory;
+            return this;
+        }
+
         public ProviderResponse build() {
-            return new ProviderResponse(success, providerPaymentId, providerName, status, errorCode, errorDescription, rawProviderPayload, upiReferenceId, vpa, intentUri, qrCodeBase64);
+            return new ProviderResponse(success, providerPaymentId, providerName, status, errorCode, errorDescription, rawProviderPayload, upiReferenceId, vpa, intentUri, qrCodeBase64, errorCategory);
         }
     }
 }

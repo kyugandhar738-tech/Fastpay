@@ -97,6 +97,9 @@ webhook:
 
 payment:
   provider: ${PAYMENT_PROVIDER:mock}
+  sse:
+    timeout-ms: 300000
+    heartbeat-ms: 25000
   reconciliation:
     interval-ms: 30000
     timeout-minutes: 2
@@ -105,3 +108,10 @@ razorpay:
   key_id: ${RAZORPAY_KEY_ID:rzp_test_mockKey}
   key_secret: ${RAZORPAY_KEY_SECRET:mockSecret}
   webhook_secret: ${RAZORPAY_WEBHOOK_SECRET:default_webhook_secret_key}
+
+cashfree:
+  app_id: ${CASHFREE_APP_ID:}
+  secret_key: ${CASHFREE_SECRET_KEY:}
+  webhook_secret: ${CASHFREE_WEBHOOK_SECRET:}
+  api_version: ${CASHFREE_API_VERSION:2023-08-01}
+  base_url: ${CASHFREE_BASE_URL:https://sandbox.cashfree.com/pg}

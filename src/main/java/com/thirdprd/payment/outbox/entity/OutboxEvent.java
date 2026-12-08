@@ -36,6 +36,9 @@ public class OutboxEvent {
     @Column(name = "published_at")
     private Instant publishedAt;
 
+    @Column(name = "next_retry_at")
+    private Instant nextRetryAt;
+
     public OutboxEvent() {}
 
     public OutboxEvent(String eventType, String routingKey, String payloadJson) {
@@ -73,5 +76,8 @@ public class OutboxEvent {
 
     public Instant getPublishedAt() { return publishedAt; }
     public void setPublishedAt(Instant publishedAt) { this.publishedAt = publishedAt; }
+
+    public Instant getNextRetryAt() { return nextRetryAt; }
+    public void setNextRetryAt(Instant nextRetryAt) { this.nextRetryAt = nextRetryAt; }
 }
 

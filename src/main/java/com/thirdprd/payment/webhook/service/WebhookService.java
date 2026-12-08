@@ -33,6 +33,10 @@ public class WebhookService {
     private com.thirdprd.payment.webhook.repository.WebhookInboundEventRepository inboundEventRepository;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.thirdprd.payment.provider.config.RazorpayConfig razorpayConfig;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.thirdprd.payment.provider.config.CashfreeConfig cashfreeConfig;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.thirdprd.payment.refund.service.RefundService refundService;
 
     public WebhookService(WebhookSignatureVerifier signatureVerifier,
                           PaymentService paymentService,
@@ -51,14 +55,23 @@ public class WebhookService {
     }
 
     public WebhookIngestionResult ingestWebhook(String provider, String signature, String rawPayload) {
-        return ingestWebhook(provider, signature, null, rawPayload);
+        return ingestWebhook(provider, signature, null, null, rawPayload);
     }
 
     public WebhookIngestionResult ingestWebhook(String provider, String signature, String eventIdHeader, String rawPayload) {
+        return ingestWebhook(provider, signature, eventIdHeader, null, rawPayload);
+    }
+
+    public WebhookIngestionResult ingestWebhook(String provider, String signature, String eventIdHeader, String timestampHeader, String rawPayload) {
         String providerSecret = resolveProviderSecret(provider);
 
-        // Step 1: Verify HMAC signature directly on raw bytes string
-        boolean isSignatureValid = signatureVerifier.verifySignature(rawPayload, signature, providerSecret);
+        // Step 1: Verify HMAC signature directly on raw payload bytes string
+        boolean isSignatureValid = "CASHFREE".equalsIgnoreCase(provider)
+                ? ((timestampHeader != null && !timestampHeader.isBlank())
+                    ? signatureVerifier.verifyCashfreeSignature(timestampHeader, rawPayload, signature, providerSecret)
+                    : signatureVerifier.verifyCashfreeSignature("", rawPayload, signature, providerSecret)
+                        || signatureVerifier.verifySignature(rawPayload, signature, providerSecret))
+                : signatureVerifier.verifySignature(rawPayload, signature, providerSecret);
         String providerEventId = extractProviderEventId(provider, rawPayload, eventIdHeader);
         UUID webhookEventId = UUID.randomUUID();
 
@@ -111,6 +124,16 @@ public class WebhookService {
             if (rzpSecret != null && !rzpSecret.isBlank()
                     && !PLACEHOLDER_WEBHOOK_SECRETS.contains(rzpSecret.trim().toLowerCase())) {
                 return rzpSecret;
+            }
+        }
+        if ("CASHFREE".equalsIgnoreCase(provider) && cashfreeConfig != null) {
+            String cfSecret = cashfreeConfig.getWebhookSecret();
+            if (cfSecret != null && !cfSecret.isBlank()
+                    && !PLACEHOLDER_WEBHOOK_SECRETS.contains(cfSecret.trim().toLowerCase())) {
+                return cfSecret;
+            }
+            if (cashfreeConfig.isConfigured()) {
+                return cashfreeConfig.getSecretKey();
             }
         }
         return null;
@@ -188,6 +211,54 @@ public class WebhookService {
                     }
                     if ("order.paid".equalsIgnoreCase(eventName)) {
                         targetStatus = PaymentStatus.SUCCESS;
+                    }
+                } else if (payloadNode.has("refund") && payloadNode.get("refund").has("entity") && refundService != null) {
+                    JsonNode refundEntity = payloadNode.get("refund").get("entity");
+                    String providerRefundId = refundEntity.hasNonNull("id") ? refundEntity.get("id").asText() : null;
+                    PaymentStatus refundTarget = "refund.processed".equalsIgnoreCase(eventName)
+                            ? PaymentStatus.SUCCESS
+                            : ("refund.failed".equalsIgnoreCase(eventName) ? PaymentStatus.REFUND_FAILED : null);
+                    if (providerRefundId != null && refundTarget != null) {
+                        refundService.processRefundStatusUpdate(providerRefundId, refundTarget,
+                                refundEntity.hasNonNull("error_code") ? refundEntity.get("error_code").asText() : null,
+                                refundEntity.hasNonNull("error_description") ? refundEntity.get("error_description").asText() : null);
+                        log.info("Processed Razorpay refund webhook {} for refund ref {}", eventName, providerRefundId);
+                        return;
+                    }
+                }
+            } else if ("CASHFREE".equalsIgnoreCase(event.getProvider()) && root.has("data")) {
+                JsonNode data = root.get("data");
+                JsonNode orderNode = data.get("order");
+                JsonNode paymentNode = data.get("payment");
+                if (orderNode != null && orderNode.hasNonNull("order_id")) {
+                    providerPaymentId = orderNode.get("order_id").asText();
+                } else if (paymentNode != null && paymentNode.hasNonNull("cf_payment_id")) {
+                    providerPaymentId = paymentNode.get("cf_payment_id").asText();
+                }
+                if (paymentNode != null) {
+                    if (paymentNode.hasNonNull("payment_amount")) {
+                        payloadAmount = paymentNode.get("payment_amount").decimalValue()
+                                .movePointRight(2)
+                                .setScale(0, java.math.RoundingMode.HALF_UP)
+                                .longValueExact();
+                    }
+                    if (paymentNode.hasNonNull("payment_currency")) {
+                        payloadCurrency = paymentNode.get("payment_currency").asText();
+                    }
+                    String cfStatus = paymentNode.hasNonNull("payment_status") ? paymentNode.get("payment_status").asText() : null;
+                    if ("SUCCESS".equalsIgnoreCase(cfStatus)) {
+                        targetStatus = PaymentStatus.SUCCESS;
+                    } else if ("FAILED".equalsIgnoreCase(cfStatus) || "USER_DROPPED".equalsIgnoreCase(cfStatus)) {
+                        targetStatus = PaymentStatus.FAILED;
+                        errorCode = "CASHFREE_PAYMENT_FAILED";
+                        errorDescription = paymentNode.hasNonNull("payment_message") ? paymentNode.get("payment_message").asText() : "Cashfree payment failed";
+                    }
+                } else if (root.hasNonNull("type")) {
+                    String evtType = root.get("type").asText();
+                    if ("PAYMENT_SUCCESS_WEBHOOK".equalsIgnoreCase(evtType)) {
+                        targetStatus = PaymentStatus.SUCCESS;
+                    } else if ("PAYMENT_FAILED_WEBHOOK".equalsIgnoreCase(evtType) || "PAYMENT_USER_DROPPED_WEBHOOK".equalsIgnoreCase(evtType)) {
+                        targetStatus = PaymentStatus.FAILED;
                     }
                 }
             } else {

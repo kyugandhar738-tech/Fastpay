@@ -77,4 +77,32 @@ public class WebhookSignatureVerifier {
             throw new RuntimeException("HMAC SHA256 computation failed", e);
         }
     }
+
+    /**
+     * Cashfree webhook verification uses HMAC-SHA256 Base64 over (timestamp + rawPayload).
+     */
+    public boolean verifyCashfreeSignature(String timestamp, String rawPayload, String signature, String secret) {
+        if (signature == null || signature.isBlank() || rawPayload == null) {
+            return false;
+        }
+        String expected = calculateCashfreeSignature(timestamp, rawPayload, secret);
+        return java.security.MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                signature.trim().getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    public String calculateCashfreeSignature(String timestamp, String rawPayload, String secret) {
+        String signingSecret = (secret != null && !secret.isBlank()) ? secret : defaultSecret;
+        String signedPayload = (timestamp != null ? timestamp : "") + (rawPayload != null ? rawPayload : "");
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            SecretKeySpec secretKeySpec = new SecretKeySpec(signingSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+            mac.init(secretKeySpec);
+            byte[] hmacBytes = mac.doFinal(signedPayload.getBytes(StandardCharsets.UTF_8));
+            return java.util.Base64.getEncoder().encodeToString(hmacBytes);
+        } catch (Exception e) {
+            throw new RuntimeException("Cashfree HMAC SHA256 computation failed", e);
+        }
+    }
 }

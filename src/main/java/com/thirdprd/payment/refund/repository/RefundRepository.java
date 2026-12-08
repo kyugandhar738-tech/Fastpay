@@ -17,6 +17,8 @@ public interface RefundRepository extends JpaRepository<Refund, UUID> {
     List<Refund> findByMerchantIdOrderByCreatedAtDesc(UUID merchantId);
     Optional<Refund> findByMerchantIdAndIdempotencyKey(UUID merchantId, String idempotencyKey);
 
+    Optional<Refund> findByProviderRefundId(String providerRefundId);
+
     @Query("SELECT COALESCE(SUM(r.amount), 0) FROM Refund r WHERE r.paymentId = :paymentId AND r.status IN ('SUCCESS', 'REFUNDED', 'PARTIALLY_REFUNDED', 'REFUND_PENDING', 'UNKNOWN')")
     Long sumSuccessfulRefundAmountByPaymentId(@Param("paymentId") UUID paymentId);
 }

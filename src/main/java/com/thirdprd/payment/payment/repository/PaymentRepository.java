@@ -33,4 +33,15 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     @Query(value = "SELECT * FROM payments WHERE status IN (:statusStrings) AND updated_at < :cutoffTime FOR UPDATE SKIP LOCKED", nativeQuery = true)
     List<Payment> findStuckPaymentsForUpdate(@Param("statusStrings") List<String> statusStrings, @Param("cutoffTime") Instant cutoffTime);
+
+    @Query(value = "SELECT * FROM payments WHERE status IN (:statusStrings) " +
+            "AND updated_at < :cutoffTime " +
+            "AND reconciliation_attempts < :maxAttempts " +
+            "AND (next_retry_at IS NULL OR next_retry_at <= :now) " +
+            "ORDER BY updated_at ASC LIMIT 50 FOR UPDATE SKIP LOCKED", nativeQuery = true)
+    List<Payment> findEligibleStuckPaymentsForUpdate(
+            @Param("statusStrings") List<String> statusStrings,
+            @Param("cutoffTime") Instant cutoffTime,
+            @Param("maxAttempts") int maxAttempts,
+            @Param("now") Instant now);
 }

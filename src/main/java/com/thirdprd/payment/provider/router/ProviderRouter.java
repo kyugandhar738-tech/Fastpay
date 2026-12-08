@@ -49,6 +49,11 @@ public class ProviderRouter implements PaymentProvider {
     @Autowired(required = false)
     private ProviderHealthEngine healthEngine;
 
+    @Autowired(required = false)
+    private org.springframework.core.env.Environment environment;
+
+    private com.thirdprd.payment.provider.CashfreeProvider cashfreeProvider;
+
     private final Map<String, CircuitBreaker> circuitBreakers = new HashMap<>();
     private final Map<String, Retry> retries = new HashMap<>();
     private final List<ProviderFailoverEvent> recordedFailoverEvents = new CopyOnWriteArrayList<>();
@@ -93,16 +98,46 @@ public class ProviderRouter implements PaymentProvider {
         retries.put(upiPaymentProvider.getProviderName(), retryRegistry.retry(upiPaymentProvider.getProviderName()));
     }
 
+    @Autowired(required = false)
+    public void setCashfreeProvider(com.thirdprd.payment.provider.CashfreeProvider cashfreeProvider) {
+        this.cashfreeProvider = cashfreeProvider;
+        if (cashfreeProvider != null) {
+            CircuitBreakerConfig cbCfg = CircuitBreakerConfig.custom()
+                    .failureRateThreshold(50.0f)
+                    .slidingWindowSize(4)
+                    .minimumNumberOfCalls(2)
+                    .waitDurationInOpenState(Duration.ofSeconds(2))
+                    .build();
+            circuitBreakers.putIfAbsent(cashfreeProvider.getProviderName(), CircuitBreakerRegistry.of(cbCfg).circuitBreaker(cashfreeProvider.getProviderName()));
+            RetryConfig rCfg = RetryConfig.custom()
+                    .maxAttempts(2)
+                    .waitDuration(Duration.ofMillis(200))
+                    .ignoreExceptions(BusinessException.class)
+                    .build();
+            retries.putIfAbsent(cashfreeProvider.getProviderName(), RetryRegistry.of(rCfg).retry(cashfreeProvider.getProviderName()));
+        }
+    }
+
     private PaymentProvider getActivePrimaryProvider() {
         String mode = razorpayConfig.getPaymentProvider();
         if (mode != null && (mode.equalsIgnoreCase("razorpay-test") || mode.equalsIgnoreCase("razorpay-live"))) {
             return razorpayProvider;
         }
+        if (mode != null && (mode.equalsIgnoreCase("cashfree-sandbox") || mode.equalsIgnoreCase("cashfree-live")) && cashfreeProvider != null) {
+            return cashfreeProvider;
+        }
         return mockPrimaryProvider;
     }
 
     private PaymentProvider getActiveSecondaryProvider() {
-        return mockSecondaryProvider;
+        String mode = razorpayConfig.getPaymentProvider();
+        if (com.thirdprd.payment.provider.MockProviderGuard.isMockEnabled(environment, mode)) {
+            return mockSecondaryProvider;
+        }
+        if (cashfreeProvider != null && cashfreeProvider.isHealthy() && getActivePrimaryProvider() != cashfreeProvider) {
+            return cashfreeProvider;
+        }
+        return null;
     }
 
     @Override
@@ -173,6 +208,11 @@ public class ProviderRouter implements PaymentProvider {
             return primary;
         }
 
+        if (secondary == null) {
+            log.warn("Primary provider {} is unavailable and no live secondary provider is configured.", primary.getProviderName());
+            return null;
+        }
+
         log.warn("Primary provider {} is unavailable (DOWN/Circuit Open). Failing over to secondary provider {}",
                 primary.getProviderName(), secondary.getProviderName());
         emitFailoverEvent(primary.getProviderName(), secondary.getProviderName(), "Primary provider DOWN or Circuit Open");
@@ -208,20 +248,28 @@ public class ProviderRouter implements PaymentProvider {
         if (mockSecondaryProvider.getProviderName().equalsIgnoreCase(name)) return mockSecondaryProvider;
         if (razorpayProvider.getProviderName().equalsIgnoreCase(name)) return razorpayProvider;
         if (upiPaymentProvider.getProviderName().equalsIgnoreCase(name)) return upiPaymentProvider;
+        if (cashfreeProvider != null && cashfreeProvider.getProviderName().equalsIgnoreCase(name)) return cashfreeProvider;
         return null;
     }
 
     private String getFallbackProviderName(String primaryName) {
-        PaymentProvider primary = getActivePrimaryProvider();
         PaymentProvider secondary = getActiveSecondaryProvider();
-        return primary.getProviderName().equalsIgnoreCase(primaryName) ?
-                secondary.getProviderName() : primary.getProviderName();
+        if (secondary == null) {
+            return "NONE";
+        }
+        PaymentProvider primary = getActivePrimaryProvider();
+        return primary.getProviderName().equalsIgnoreCase(primaryName)
+                ? secondary.getProviderName()
+                : primary.getProviderName();
     }
 
     private PaymentProvider getFallbackProvider(String primaryName) {
         PaymentProvider primary = getActivePrimaryProvider();
         PaymentProvider secondary = getActiveSecondaryProvider();
-        return primary.getProviderName().equalsIgnoreCase(primaryName) ? secondary : primary;
+        if (primary.getProviderName().equalsIgnoreCase(primaryName)) {
+            return secondary;
+        }
+        return primary;
     }
 
     private void emitFailoverEvent(String primary, String fallback, String reason) {
@@ -261,7 +309,9 @@ public class ProviderRouter implements PaymentProvider {
 
     @Override
     public boolean isHealthy() {
-        return isProviderAvailable(getActivePrimaryProvider().getProviderName()) || isProviderAvailable(getActiveSecondaryProvider().getProviderName());
+        PaymentProvider secondary = getActiveSecondaryProvider();
+        return isProviderAvailable(getActivePrimaryProvider().getProviderName())
+                || (secondary != null && isProviderAvailable(secondary.getProviderName()));
     }
 
     @Override

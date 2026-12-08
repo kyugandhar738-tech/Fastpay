@@ -445,6 +445,12 @@ public class PaymentService {
         return paymentRepository.findStuckPaymentsForUpdate(statusStrings, updatedBefore);
     }
 
+    @Transactional
+    public List<Payment> findEligibleStuckPaymentsForUpdate(List<PaymentStatus> statuses, Instant updatedBefore, int maxAttempts, Instant now) {
+        List<String> statusStrings = statuses.stream().map(Enum::name).toList();
+        return paymentRepository.findEligibleStuckPaymentsForUpdate(statusStrings, updatedBefore, maxAttempts, now);
+    }
+
     @Transactional(readOnly = true)
     public List<Payment> findStuckPayments(List<PaymentStatus> statuses, Instant updatedBefore) {
         return paymentRepository.findByStatusIn(statuses).stream()

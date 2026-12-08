@@ -23,11 +23,12 @@ public class WebhookController {
             @RequestHeader(value = "X-Webhook-Signature", required = false) String signature,
             @RequestHeader(value = "X-Razorpay-Signature", required = false) String razorpaySignature,
             @RequestHeader(value = "X-Razorpay-Event-Id", required = false) String razorpayEventId,
+            @RequestHeader(value = "X-Webhook-Timestamp", required = false) String webhookTimestamp,
             @RequestBody String rawPayload) {
 
         String effectiveSignature = (signature != null && !signature.isBlank()) ? signature : razorpaySignature;
         WebhookService.WebhookIngestionResult result = webhookService.ingestWebhook(provider, effectiveSignature,
-                razorpayEventId, rawPayload);
+                razorpayEventId, webhookTimestamp, rawPayload);
 
         if (result == WebhookService.WebhookIngestionResult.INVALID_SIGNATURE) {
             return ResponseEntity

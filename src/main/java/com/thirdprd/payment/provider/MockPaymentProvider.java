@@ -1,9 +1,13 @@
 package com.thirdprd.payment.provider;
 
+import com.thirdprd.payment.common.enums.ErrorCode;
 import com.thirdprd.payment.common.enums.PaymentStatus;
+import com.thirdprd.payment.common.exception.BusinessException;
 import com.thirdprd.payment.provider.dto.*;
 import com.thirdprd.payment.webhook.service.WebhookSignatureVerifier;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
@@ -20,8 +24,22 @@ public class MockPaymentProvider implements PaymentProvider {
     @Autowired(required = false)
     private WebhookSignatureVerifier signatureVerifier;
 
+    @Autowired(required = false)
+    private Environment environment;
+
+    @Value("${payment.provider:mock}")
+    private String configuredProviderMode = "mock";
+
+    private void ensureMockEnabled() {
+        if (!MockProviderGuard.isMockEnabled(environment, configuredProviderMode)) {
+            throw new BusinessException(ErrorCode.PAYMENT_FAILED,
+                    "MockPaymentProvider is disabled when payment.provider=" + configuredProviderMode);
+        }
+    }
+
     @Override
     public ProviderResponse createPayment(PaymentRequest request) {
+        ensureMockEnabled();
         String providerPaymentId = "pay_mock_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
 
         String simulate = null;
@@ -67,6 +85,7 @@ public class MockPaymentProvider implements PaymentProvider {
 
     @Override
     public ProviderStatusResponse getStatus(String providerPaymentId) {
+        ensureMockEnabled();
         PaymentStatus status = simulatedStatusStore.getOrDefault(providerPaymentId, PaymentStatus.SUCCESS);
         return ProviderStatusResponse.builder()
                 .providerPaymentId(providerPaymentId)
@@ -80,6 +99,7 @@ public class MockPaymentProvider implements PaymentProvider {
 
     @Override
     public ProviderRefundResponse refund(RefundRequest request) {
+        ensureMockEnabled();
         String refundId = "rfnd_mock_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         return ProviderRefundResponse.builder()
                 .success(true)
@@ -95,7 +115,7 @@ public class MockPaymentProvider implements PaymentProvider {
 
     @Override
     public boolean isHealthy() {
-        return healthy;
+        return healthy && MockProviderGuard.isMockEnabled(environment, configuredProviderMode);
     }
 
     @Override

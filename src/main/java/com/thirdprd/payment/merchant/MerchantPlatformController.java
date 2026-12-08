@@ -401,6 +401,9 @@ public class MerchantPlatformController {
     // PART E: WEBHOOKS BACKEND
     // =========================================================================
 
+    @Autowired(required = false)
+    private com.thirdprd.payment.webhook.repository.WebhookDeliveryRepository webhookDeliveryRepository;
+
     @GetMapping("/webhooks")
     public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getWebhooks(@RequestHeader(value = "Authorization", required = false) String authHeader) {
         UUID merchantId = extractMerchantId(authHeader);
@@ -408,17 +411,66 @@ public class MerchantPlatformController {
 
         List<Map<String, Object>> response = new ArrayList<>();
         for (MerchantWebhook w : list) {
-            response.add(Map.of(
-                    "id", w.getWebhookId(),
-                    "url", w.getUrl(),
-                    "secret", maskSecret(w.getSecretEncrypted()),
-                    "status", w.getStatus(),
-                    "events", List.of("payment.captured", "payment.failed"),
-                    "lastDelivery", Instant.now().toString(),
-                    "successRate", "100%"
-            ));
+            List<com.thirdprd.payment.webhook.entity.WebhookDelivery> deliveries = webhookDeliveryRepository != null
+                    ? webhookDeliveryRepository.findByWebhookIdOrderByCreatedAtDesc(w.getWebhookId())
+                    : List.of();
+            String lastDelivery = deliveries.isEmpty()
+                    ? "Never"
+                    : (deliveries.get(0).getDeliveredAt() != null
+                        ? deliveries.get(0).getDeliveredAt().toString()
+                        : deliveries.get(0).getUpdatedAt().toString());
+            long deliveredCount = deliveries.stream().filter(d -> "DELIVERED".equals(d.getStatus())).count();
+            String successRate = deliveries.isEmpty()
+                    ? "N/A"
+                    : Math.round((deliveredCount * 100.0) / deliveries.size()) + "%";
+
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", w.getWebhookId());
+            row.put("url", w.getUrl());
+            row.put("secret", maskSecret(w.getSecretEncrypted()));
+            row.put("status", w.getStatus());
+            row.put("events", List.of("payment.captured", "payment.failed"));
+            row.put("lastDelivery", lastDelivery);
+            row.put("successRate", successRate);
+            row.put("totalDeliveries", deliveries.size());
+            response.add(row);
         }
 
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/webhooks/deliveries")
+    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getWebhookDeliveries(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestParam(value = "webhookId", required = false) String webhookId) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (webhookDeliveryRepository == null) {
+            return ResponseEntity.ok(ApiResponse.success(List.of()));
+        }
+        List<com.thirdprd.payment.webhook.entity.WebhookDelivery> list =
+                (webhookId != null && !webhookId.isBlank())
+                        ? webhookDeliveryRepository.findByWebhookIdOrderByCreatedAtDesc(webhookId).stream()
+                                .filter(d -> merchantId.equals(d.getMerchantId()))
+                                .toList()
+                        : webhookDeliveryRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId);
+
+        List<Map<String, Object>> response = new ArrayList<>();
+        for (com.thirdprd.payment.webhook.entity.WebhookDelivery d : list) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", d.getId());
+            item.put("webhookId", d.getWebhookId());
+            item.put("eventType", d.getEventType());
+            item.put("eventId", d.getEventId());
+            item.put("targetUrl", d.getTargetUrl());
+            item.put("status", d.getStatus());
+            item.put("httpStatus", d.getHttpStatus());
+            item.put("attemptCount", d.getAttemptCount());
+            item.put("lastError", d.getLastError());
+            item.put("deliveredAt", d.getDeliveredAt() != null ? d.getDeliveredAt().toString() : null);
+            item.put("nextRetryAt", d.getNextRetryAt() != null ? d.getNextRetryAt().toString() : null);
+            item.put("createdAt", d.getCreatedAt().toString());
+            response.add(item);
+        }
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -427,12 +479,7 @@ public class MerchantPlatformController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestBody Map<String, String> request) {
         UUID merchantId = extractMerchantId(authHeader);
-        String url = request.get("url");
-
-        if (url == null || url.isBlank()) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(ApiResponse.error("BAD_REQUEST", "Webhook URL is required"));
-        }
+        String validatedUrl = com.thirdprd.payment.webhook.service.WebhookUrlValidator.validateAndNormalize(request.get("url"));
 
         String webhookId = "wh_" + UUID.randomUUID().toString().substring(0, 12);
         String secret = "whsec_" + UUID.randomUUID().toString().replaceAll("-", "");
@@ -440,7 +487,7 @@ public class MerchantPlatformController {
         MerchantWebhook webhook = MerchantWebhook.builder()
                 .webhookId(webhookId)
                 .merchantId(merchantId)
-                .url(url)
+                .url(validatedUrl)
                 .secretEncrypted(secret)
                 .status("ACTIVE")
                 .build();
@@ -531,18 +578,14 @@ public class MerchantPlatformController {
         }
 
         if (response.isEmpty()) {
-            // Illustrative Read-Only Fee Engine: Flat 2% + ₹2 (200 paise) using exact decimal math
+            // Centralized FeePolicy breakdown (removed hardcoded 2% divergence)
             long grossAmount = 500000L; // ₹5,000.00
-            long fees = BigDecimal.valueOf(grossAmount)
-                    .multiply(BigDecimal.valueOf(0.02))
-                    .setScale(0, RoundingMode.HALF_UP)
-                    .longValue() + 200L;
-            long gst = BigDecimal.valueOf(fees)
-                    .multiply(BigDecimal.valueOf(0.18))
-                    .setScale(0, RoundingMode.HALF_UP)
-                    .longValue();
+            com.thirdprd.payment.ledger.service.FeePolicy.FeeBreakdown breakdown =
+                    new com.thirdprd.payment.ledger.service.FeePolicy().calculate(grossAmount);
+            long fees = breakdown.feePaise();
+            long gst = breakdown.gstPaise();
             long refunds = 0L;
-            long netAmount = grossAmount - (fees + gst + refunds);
+            long netAmount = breakdown.netPaise();
 
             response.add(Map.of(
                     "id", "set_10928",

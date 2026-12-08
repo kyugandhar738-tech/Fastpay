@@ -124,10 +124,14 @@ public class RefundService {
             Payment payment = initResult.payment;
             RefundAttempt attempt = initResult.attempt;
 
+            String refForRefund = (payment.getProviderPaymentId() != null && !payment.getProviderPaymentId().isBlank())
+                    ? payment.getProviderPaymentId()
+                    : payment.getRazorpayOrderId();
+
             // External PSP Network Phase: No database transaction or HikariCP connection held open
             RefundRequest providerRequest = RefundRequest.builder()
                     .refundId(refund.getId())
-                    .providerPaymentId(payment.getProviderPaymentId())
+                    .providerPaymentId(refForRefund)
                     .amount(request.getAmount())
                     .reason(request.getReason())
                     .build();
@@ -136,21 +140,19 @@ public class RefundService {
             ProviderRefundResponse providerResponse;
             boolean isTimeout = false;
             try {
-                PaymentProvider targetProvider = paymentProvider;
-                if (payment.getProvider() != null && allProviders != null) {
-                    for (PaymentProvider p : allProviders) {
-                        String pName = p.getProviderName();
-                        if (payment.getProvider().equalsIgnoreCase(pName) ||
-                                payment.getProvider().replace("-", "_").equalsIgnoreCase(pName.replace("-", "_"))) {
-                            targetProvider = p;
-                            break;
-                        }
-                    }
-                }
+                PaymentProvider targetProvider = resolveTargetProvider(payment.getProvider());
                 providerResponse = targetProvider.refund(providerRequest);
+                if (providerResponse != null && !providerResponse.isSuccess()
+                        && !"PENDING".equalsIgnoreCase(providerResponse.getErrorCode())
+                        && !"REFUND_PENDING".equalsIgnoreCase(providerResponse.getErrorCode())
+                        && providerResponse.getErrorCategory() == com.thirdprd.payment.provider.dto.ProviderErrorCategory.RETRYABLE_TIMEOUT) {
+                    isTimeout = true;
+                }
             } catch (Exception e) {
                 log.error("Provider refund call failed for paymentId {}: {}", paymentId, e.getMessage(), e);
-                isTimeout = e.getMessage() != null && e.getMessage().contains("TIMEOUT");
+                isTimeout = com.thirdprd.payment.provider.ProviderErrorNormalizer.normalizeException(e)
+                        == com.thirdprd.payment.provider.dto.ProviderErrorCategory.RETRYABLE_TIMEOUT
+                        || (e.getMessage() != null && e.getMessage().toUpperCase().contains("TIMEOUT"));
                 providerResponse = ProviderRefundResponse.builder()
                         .success(false)
                         .errorCode(isTimeout ? "REFUND_TIMEOUT" : "PROVIDER_REFUND_ERROR")
@@ -186,6 +188,11 @@ public class RefundService {
         // Acquire database row-level pessimistic lock on Payment
         Payment payment = paymentRepository.findByIdAndMerchantIdForUpdate(paymentId, merchantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
+
+        if ((payment.getProviderPaymentId() == null || payment.getProviderPaymentId().isBlank())
+                && (payment.getRazorpayOrderId() == null || payment.getRazorpayOrderId().isBlank())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Payment has no provider reference for refund");
+        }
 
         if (payment.getStatus() != PaymentStatus.SUCCESS
                 && payment.getStatus() != PaymentStatus.PARTIALLY_REFUNDED
@@ -276,7 +283,8 @@ public class RefundService {
             refund.setStatus(PaymentStatus.UNKNOWN);
             refund.setErrorCode("REFUND_UNKNOWN");
             refund.setErrorDescription("Refund submitted to gateway, timed out awaiting confirmation");
-        } else if ("PENDING".equalsIgnoreCase(providerResponse.getErrorCode()) || providerResponse.getErrorCode() == null) {
+        } else if ("PENDING".equalsIgnoreCase(providerResponse.getErrorCode())
+                || "REFUND_PENDING".equalsIgnoreCase(providerResponse.getErrorCode())) {
             refundTargetStatus = PaymentStatus.REFUND_PENDING;
             refund.setStatus(PaymentStatus.REFUND_PENDING);
             refund.setErrorCode("REFUND_PENDING");
@@ -284,8 +292,10 @@ public class RefundService {
         } else {
             refundTargetStatus = PaymentStatus.REFUND_FAILED;
             refund.setStatus(PaymentStatus.REFUND_FAILED);
-            refund.setErrorCode(providerResponse.getErrorCode());
-            refund.setErrorDescription(providerResponse.getErrorDescription());
+            refund.setErrorCode(providerResponse.getErrorCode() != null ? providerResponse.getErrorCode() : "REFUND_FAILED");
+            refund.setErrorDescription(providerResponse.getErrorDescription() != null
+                    ? providerResponse.getErrorDescription()
+                    : "Refund declined by gateway provider");
         }
 
         refund.setUpdatedAt(Instant.now());
@@ -306,6 +316,85 @@ public class RefundService {
         }
 
         return refund;
+    }
+
+    private PaymentProvider resolveTargetProvider(String paymentProviderName) {
+        if (paymentProviderName != null && allProviders != null) {
+            for (PaymentProvider p : allProviders) {
+                String pName = p.getProviderName();
+                if (paymentProviderName.equalsIgnoreCase(pName)
+                        || paymentProviderName.replace("-", "_").equalsIgnoreCase(pName.replace("-", "_"))) {
+                    return p;
+                }
+            }
+        }
+        return paymentProvider;
+    }
+
+    /**
+     * Updates an async REFUND_PENDING or UNKNOWN refund via provider webhook confirmation.
+     */
+    @Transactional
+    public Optional<RefundResponse> processRefundStatusUpdate(String refundLookupRef, PaymentStatus targetStatus,
+                                                            String errorCode, String errorDescription) {
+        if (refundLookupRef == null || refundLookupRef.isBlank() || targetStatus == null) {
+            return Optional.empty();
+        }
+        Optional<Refund> opt = refundRepository.findByProviderRefundId(refundLookupRef);
+        if (opt.isEmpty()) {
+            try {
+                opt = refundRepository.findById(UUID.fromString(refundLookupRef));
+            } catch (Exception ignored) {
+            }
+        }
+        if (opt.isEmpty()) {
+            return Optional.empty();
+        }
+        Refund refund = opt.get();
+        if (refund.getStatus() == PaymentStatus.SUCCESS || refund.getStatus() == PaymentStatus.REFUND_FAILED) {
+            return Optional.of(mapToResponse(refund));
+        }
+
+        final UUID resolvedPaymentId = refund.getPaymentId();
+        Payment payment = paymentRepository.findByIdAndMerchantIdForUpdate(resolvedPaymentId, refund.getMerchantId())
+                .orElseThrow(() -> new ResourceNotFoundException("Payment", resolvedPaymentId));
+
+        if (targetStatus == PaymentStatus.SUCCESS) {
+            refund.setStatus(PaymentStatus.SUCCESS);
+            refund.setErrorCode(null);
+            refund.setErrorDescription(null);
+            refund.setUpdatedAt(Instant.now());
+            refund = refundRepository.save(refund);
+
+            if (ledgerService != null) {
+                ledgerService.recordRefund(refund);
+            }
+
+            Long totalRefunded = refundRepository.sumSuccessfulRefundAmountByPaymentId(payment.getId());
+            long total = totalRefunded != null ? totalRefunded : refund.getAmount();
+            PaymentStatus nextPaymentStatus = total >= payment.getAmount()
+                    ? PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED;
+            if (payment.getStatus() != nextPaymentStatus) {
+                stateMachine.validateTransition(payment.getStatus(), nextPaymentStatus);
+                payment.setStatus(nextPaymentStatus);
+                payment.setUpdatedAt(Instant.now());
+                paymentRepository.save(payment);
+            }
+        } else if (targetStatus == PaymentStatus.FAILED || targetStatus == PaymentStatus.REFUND_FAILED) {
+            refund.setStatus(PaymentStatus.REFUND_FAILED);
+            refund.setErrorCode(errorCode != null ? errorCode : "REFUND_FAILED");
+            refund.setErrorDescription(errorDescription != null ? errorDescription : "Refund failed at provider");
+            refund.setUpdatedAt(Instant.now());
+            refund = refundRepository.save(refund);
+
+            if (payment.getStatus() != PaymentStatus.REFUND_FAILED) {
+                stateMachine.validateTransition(payment.getStatus(), PaymentStatus.REFUND_FAILED);
+                payment.setStatus(PaymentStatus.REFUND_FAILED);
+                payment.setUpdatedAt(Instant.now());
+                paymentRepository.save(payment);
+            }
+        }
+        return Optional.of(mapToResponse(refund));
     }
 
     @Transactional(readOnly = true)

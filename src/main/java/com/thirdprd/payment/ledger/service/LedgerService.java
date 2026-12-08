@@ -3,6 +3,7 @@ package com.thirdprd.payment.ledger.service;
 import com.thirdprd.payment.idempotency.service.IdempotencyLockService;
 import com.thirdprd.payment.ledger.entity.LedgerEntry;
 import com.thirdprd.payment.ledger.repository.LedgerRepository;
+import com.thirdprd.payment.merchant.repository.MerchantRepository;
 import com.thirdprd.payment.payment.entity.Payment;
 import com.thirdprd.payment.refund.entity.Refund;
 import org.slf4j.Logger;
@@ -12,7 +13,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -23,12 +23,29 @@ public class LedgerService {
     private static final Logger log = LoggerFactory.getLogger(LedgerService.class);
 
     private final LedgerRepository ledgerRepository;
+    private FeePolicy feePolicy = new FeePolicy();
 
     @Autowired(required = false)
     private IdempotencyLockService lockService;
 
+    @Autowired(required = false)
+    private MerchantRepository merchantRepository;
+
     public LedgerService(LedgerRepository ledgerRepository) {
         this.ledgerRepository = ledgerRepository;
+    }
+
+    @Autowired(required = false)
+    public void setFeePolicy(FeePolicy feePolicy) {
+        if (feePolicy != null) {
+            this.feePolicy = feePolicy;
+        }
+    }
+
+    private void lockMerchantRowInTx(UUID merchantId) {
+        if (merchantRepository != null && merchantId != null) {
+            merchantRepository.findByIdForUpdate(merchantId);
+        }
     }
 
     private String acquireMerchantLedgerLock(UUID merchantId) {
@@ -72,6 +89,8 @@ public class LedgerService {
         UUID merchantId = payment.getMerchantId();
         String lockToken = acquireMerchantLedgerLock(merchantId);
         try {
+            lockMerchantRowInTx(merchantId);
+
             // Avoid duplicate ledger entries for the same payment
             List<LedgerEntry> existing = ledgerRepository.findByPaymentIdOrderByCreatedAtAsc(payment.getId());
             if (!existing.isEmpty()) {
@@ -79,20 +98,11 @@ public class LedgerService {
                 return existing;
             }
 
-            Long grossPaise = payment.getAmount();
-            BigDecimal effectiveFeeRate = feePercent != null ? feePercent : BigDecimal.valueOf(0.018); // Default 1.8%
-
-            long feePaise = BigDecimal.valueOf(grossPaise)
-                    .multiply(effectiveFeeRate)
-                    .setScale(0, RoundingMode.HALF_UP)
-                    .longValue();
-
-            long gstPaise = BigDecimal.valueOf(feePaise)
-                    .multiply(BigDecimal.valueOf(0.18)) // 18% GST on processing fee
-                    .setScale(0, RoundingMode.HALF_UP)
-                    .longValue();
-
-            long netPaise = grossPaise - feePaise - gstPaise;
+            FeePolicy.FeeBreakdown breakdown = feePolicy.calculate(payment.getAmount(), feePercent);
+            long grossPaise = breakdown.grossPaise();
+            long feePaise = breakdown.feePaise();
+            long gstPaise = breakdown.gstPaise();
+            long netPaise = breakdown.netPaise();
 
             Long currentBalance = ledgerRepository.calculateNetMerchantBalance(merchantId);
             long balanceAfter = (currentBalance != null ? currentBalance : 0L) + netPaise;
@@ -193,6 +203,7 @@ public class LedgerService {
         UUID merchantId = refund.getMerchantId();
         String lockToken = acquireMerchantLedgerLock(merchantId);
         try {
+            lockMerchantRowInTx(merchantId);
             List<LedgerEntry> existing = ledgerRepository.findByRefundIdOrderByCreatedAtAsc(refund.getId());
             if (!existing.isEmpty()) {
                 return existing.get(0);
@@ -224,6 +235,43 @@ public class LedgerService {
             log.info("[LEDGER] Recorded refund debit entry {} for refund {}: amount={}",
                     saved.getLedgerEntryId(), refund.getId(), refund.getAmount());
             return saved;
+        } finally {
+            releaseMerchantLedgerLock(merchantId, lockToken);
+        }
+    }
+
+    @Transactional
+    public LedgerEntry recordMerchantAdjustment(UUID merchantId, UUID paymentId, String entryType,
+                                                long amountPaise, String currency, String description) {
+        if (merchantId == null || amountPaise <= 0 || entryType == null || entryType.isBlank()) {
+            return null;
+        }
+        String normalizedType = entryType.trim().toUpperCase();
+        boolean isCredit = "CREDIT".equals(normalizedType) || "REFUND_CREDIT".equals(normalizedType);
+        long signedNet = isCredit ? amountPaise : -amountPaise;
+
+        String lockToken = acquireMerchantLedgerLock(merchantId);
+        try {
+            lockMerchantRowInTx(merchantId);
+            Long currentBalance = ledgerRepository.calculateNetMerchantBalance(merchantId);
+            long balanceAfter = (currentBalance != null ? currentBalance : 0L) + signedNet;
+
+            LedgerEntry entry = LedgerEntry.builder()
+                    .ledgerEntryId("led_adj_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14))
+                    .merchantId(merchantId)
+                    .paymentId(paymentId)
+                    .type(normalizedType)
+                    .amount(amountPaise)
+                    .fee(0L)
+                    .gst(0L)
+                    .netAmount(signedNet)
+                    .currency(currency != null ? currency : "INR")
+                    .balanceAfter(balanceAfter)
+                    .description(description)
+                    .correlationId("corr_adj_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12))
+                    .createdAt(Instant.now())
+                    .build();
+            return ledgerRepository.save(entry);
         } finally {
             releaseMerchantLedgerLock(merchantId, lockToken);
         }
