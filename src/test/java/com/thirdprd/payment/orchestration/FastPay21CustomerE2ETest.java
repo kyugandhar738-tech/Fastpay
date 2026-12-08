@@ -720,7 +720,11 @@ public class FastPay21CustomerE2ETest {
 
         for (int i = 0; i < 10; i++) {
             WebhookService.WebhookIngestionResult res = webhookService.ingestWebhook("PSP_A", signature, payload);
-            assertEquals(WebhookService.WebhookIngestionResult.SUCCESS, res);
+            assertEquals(
+                    i == 0 ? WebhookService.WebhookIngestionResult.SUCCESS
+                           : WebhookService.WebhookIngestionResult.DUPLICATE_ALREADY_PROCESSED,
+                    res
+            );
         }
 
         if (inboundEventRepository != null) {

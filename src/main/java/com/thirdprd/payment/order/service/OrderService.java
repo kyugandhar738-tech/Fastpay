@@ -3,7 +3,9 @@ package com.thirdprd.payment.order.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.thirdprd.payment.common.enums.ErrorCode;
 import com.thirdprd.payment.common.enums.OrderStatus;
+import com.thirdprd.payment.common.exception.BusinessException;
 import com.thirdprd.payment.common.exception.ResourceNotFoundException;
 import com.thirdprd.payment.order.dto.CreateOrderRequest;
 import com.thirdprd.payment.order.dto.OrderResponse;
@@ -12,11 +14,16 @@ import com.thirdprd.payment.order.repository.OrderRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class OrderService {
+
+    public static final Set<String> SUPPORTED_CURRENCIES = Set.of("INR");
 
     private final OrderRepository orderRepository;
     private final ObjectMapper objectMapper;
@@ -28,6 +35,21 @@ public class OrderService {
 
     @Transactional
     public OrderResponse createOrder(UUID merchantId, CreateOrderRequest request) {
+        if (request.getAmount() == null || request.getAmount() < 100) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Minimum order amount is 100 minor units");
+        }
+
+        String currency = (request.getCurrency() != null && !request.getCurrency().isBlank())
+                ? request.getCurrency().trim().toUpperCase()
+                : "INR";
+        if (!SUPPORTED_CURRENCIES.contains(currency)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Unsupported currency: " + currency);
+        }
+
+        Instant expiresAt = request.getExpiresAt() != null
+                ? request.getExpiresAt()
+                : Instant.now().plus(30, ChronoUnit.MINUTES);
+
         String notesJson = null;
         if (request.getNotes() != null && !request.getNotes().isEmpty()) {
             try {
@@ -41,10 +63,11 @@ public class OrderService {
                 .merchantId(merchantId)
                 .customerId(request.getCustomerId())
                 .amount(request.getAmount())
-                .currency(request.getCurrency() != null ? request.getCurrency() : "INR")
+                .currency(currency)
                 .status(OrderStatus.CREATED)
                 .receipt(request.getReceipt())
                 .notes(notesJson)
+                .expiresAt(expiresAt)
                 .build();
 
         Order savedOrder = orderRepository.save(order);
@@ -93,6 +116,7 @@ public class OrderService {
                 .status(order.getStatus())
                 .receipt(order.getReceipt())
                 .notes(notesMap)
+                .expiresAt(order.getExpiresAt())
                 .createdAt(order.getCreatedAt())
                 .build();
     }

@@ -72,6 +72,7 @@ public class PostgresConfig {
             @Qualifier("postgresDataSource") DataSource dataSource) {
         Map<String, Object> properties = new HashMap<>();
         properties.put("hibernate.hbm2ddl.auto", ddlAuto);
+        properties.put("hibernate.jdbc.time_zone", "UTC");
 
         return builder
                 .dataSource(dataSource)

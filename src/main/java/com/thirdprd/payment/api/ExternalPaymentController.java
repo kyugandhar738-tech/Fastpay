@@ -126,7 +126,7 @@ public class ExternalPaymentController {
             merchantId = merchant.getId();
         }
 
-        // Idempotency check: if already exists, verify payload (amount)
+        // Idempotency check: if already exists, verify payload (amount) and wait for in-flight execution if PROCESSING
         Optional<Payment> existingPaymentOpt = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, effectiveKey);
         if (existingPaymentOpt.isPresent()) {
             Payment existing = existingPaymentOpt.get();
@@ -135,6 +135,13 @@ public class ExternalPaymentController {
                 return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of(
                         "error", "IDEMPOTENCY_CONFLICT",
                         "message", "Idempotency key already used with different payload amount"
+                ));
+            }
+            existing = paymentService.awaitSettledOrLatestPayment(merchantId, effectiveKey, existing, 5000L);
+            if (existing.getStatus() == com.thirdprd.payment.common.enums.PaymentStatus.PROCESSING) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of(
+                        "error", "IDEMPOTENCY_IN_PROGRESS",
+                        "message", "A payment request with this idempotency key is currently processing"
                 ));
             }
             int attempts = attemptRepository != null ? (int) attemptRepository.countByPaymentId(existing.getId()) : 1;
@@ -198,6 +205,7 @@ public class ExternalPaymentController {
                 .orderId(orderId)
                 .method(method)
                 .vpa(request.getVpa())
+                .currency(request.getCurrency() != null ? request.getCurrency().trim().toUpperCase() : "INR")
                 .notes(notes)
                 .build();
 
@@ -214,6 +222,13 @@ public class ExternalPaymentController {
             externalResponse.setCurrency(response.getCurrency());
             externalResponse.setStatus(response.getStatus());
             externalResponse.setProvider(response.getProvider());
+        }
+
+        if (externalResponse.getStatus() == com.thirdprd.payment.common.enums.PaymentStatus.PROCESSING) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of(
+                    "error", "IDEMPOTENCY_IN_PROGRESS",
+                    "message", "A payment request with this idempotency key is currently processing"
+            ));
         }
 
         return ResponseEntity.status(HttpStatus.CREATED).body(externalResponse);

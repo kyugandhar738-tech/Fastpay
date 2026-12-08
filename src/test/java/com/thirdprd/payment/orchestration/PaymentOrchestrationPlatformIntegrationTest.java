@@ -423,7 +423,7 @@ class PaymentOrchestrationPlatformIntegrationTest {
 
         // Repeated ingestion with same valid signature and payload should process idempotently
         WebhookService.WebhookIngestionResult r2 = webhookService.ingestWebhook("MOCK_PSP", signature, payload);
-        assertEquals(WebhookService.WebhookIngestionResult.SUCCESS, r2);
+        assertEquals(WebhookService.WebhookIngestionResult.DUPLICATE_ALREADY_PROCESSED, r2);
     }
 
     // 15. Invalid state transition

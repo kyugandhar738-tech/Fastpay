@@ -108,7 +108,7 @@ public class PaymentService {
             if (existingPayment.isPresent()) {
                 Payment existing = existingPayment.get();
                 validateIdempotencyAmountMatch(merchantId, idempotencyKey, request, existing);
-                return mapToResponse(existing);
+                return mapToResponse(awaitSettledOrLatestPayment(merchantId, idempotencyKey, existing, 5000L));
             }
         }
 
@@ -120,7 +120,8 @@ public class PaymentService {
         if (lockKey != null && lockService != null) {
             lockToken = lockService.acquireLockWithToken(lockKey, 30);
             if (lockToken == null) {
-                for (int i = 0; i < 60; i++) {
+                Payment latestObserved = null;
+                for (int i = 0; i < 100; i++) {
                     try {
                         Thread.sleep(50);
                     } catch (InterruptedException e) {
@@ -129,12 +130,17 @@ public class PaymentService {
                     }
                     Optional<Payment> existing = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
                     if (existing.isPresent()) {
-                        Payment ex = existing.get();
-                        validateIdempotencyAmountMatch(merchantId, idempotencyKey, request, ex);
-                        return mapToResponse(ex);
+                        latestObserved = existing.get();
+                        validateIdempotencyAmountMatch(merchantId, idempotencyKey, request, latestObserved);
+                        if (latestObserved.getStatus() != PaymentStatus.PROCESSING) {
+                            return mapToResponse(latestObserved);
+                        }
                     }
                 }
                 lockToken = lockService.acquireLockWithToken(lockKey, 30);
+                if (lockToken == null && latestObserved != null) {
+                    return mapToResponse(latestObserved);
+                }
             } else {
                 Optional<Payment> existingAfterLock = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
                 if (existingAfterLock.isPresent()) {
@@ -142,7 +148,7 @@ public class PaymentService {
                     lockToken = null;
                     Payment ex = existingAfterLock.get();
                     validateIdempotencyAmountMatch(merchantId, idempotencyKey, request, ex);
-                    return mapToResponse(ex);
+                    return mapToResponse(awaitSettledOrLatestPayment(merchantId, idempotencyKey, ex, 5000L));
                 }
             }
         }
@@ -151,7 +157,7 @@ public class PaymentService {
             // Transaction Phase 1: Lock Order FOR UPDATE, validate no duplicate/active payment, commit PROCESSING row
             PaymentInitResult initResult = executeInTx(() -> initializePaymentInTx(merchantId, idempotencyKey, request));
             if (initResult.alreadyExists) {
-                return mapToResponse(initResult.payment);
+                return mapToResponse(awaitSettledOrLatestPayment(merchantId, idempotencyKey, initResult.payment, 5000L));
             }
 
             Payment payment = initResult.payment;
@@ -209,8 +215,28 @@ public class PaymentService {
 
         Order order = orderService.getOrderEntityForUpdate(merchantId, request.getOrderId());
 
+        if (order.getStatus() == OrderStatus.EXPIRED
+                || (order.getExpiresAt() != null && order.getExpiresAt().isBefore(Instant.now()))) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Order has expired");
+        }
+
         if (order.getStatus() == OrderStatus.PAID) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Order has already been paid");
+        }
+
+        String orderCurrency = order.getCurrency() != null ? order.getCurrency().trim().toUpperCase() : "INR";
+        if (!OrderService.SUPPORTED_CURRENCIES.contains(orderCurrency)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Unsupported order currency: " + orderCurrency);
+        }
+        if (request.getCurrency() != null && !request.getCurrency().isBlank()) {
+            String requestCurrency = request.getCurrency().trim().toUpperCase();
+            if (!OrderService.SUPPORTED_CURRENCIES.contains(requestCurrency)) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "Unsupported currency: " + requestCurrency);
+            }
+            if (!orderCurrency.equals(requestCurrency)) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST,
+                        "Payment currency (" + requestCurrency + ") does not match order currency (" + orderCurrency + ")");
+            }
         }
 
         if (paymentRepository.existsByOrderIdAndStatusIn(order.getId(), ACTIVE_OR_COMPLETED_PAYMENT_STATUSES)) {
@@ -224,7 +250,7 @@ public class PaymentService {
                 .orderId(order.getId())
                 .merchantId(merchantId)
                 .amount(order.getAmount())
-                .currency(order.getCurrency())
+                .currency(orderCurrency)
                 .status(PaymentStatus.CREATED)
                 .method(request.getMethod())
                 .idempotencyKey(idempotencyKey)
@@ -463,6 +489,32 @@ public class PaymentService {
                         payment.getId(), payment.getOrderId(), payment.getMerchantId(), payment.getErrorCode(), payment.getErrorDescription()));
             }
         }
+    }
+
+    /**
+     * Waits briefly for an in-flight PROCESSING idempotent payment to transition to a settled/post-PSP state
+     * before returning to concurrent callers.
+     */
+    public Payment awaitSettledOrLatestPayment(UUID merchantId, String idempotencyKey, Payment current, long timeoutMs) {
+        if (current == null || current.getStatus() != PaymentStatus.PROCESSING
+                || merchantId == null || idempotencyKey == null || idempotencyKey.isBlank()) {
+            return current;
+        }
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        Payment latest = current;
+        while (System.currentTimeMillis() < deadline && latest.getStatus() == PaymentStatus.PROCESSING) {
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            Optional<Payment> refreshed = paymentRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
+            if (refreshed.isPresent()) {
+                latest = refreshed.get();
+            }
+        }
+        return latest;
     }
 
     public PaymentResponse mapToResponse(Payment payment) {

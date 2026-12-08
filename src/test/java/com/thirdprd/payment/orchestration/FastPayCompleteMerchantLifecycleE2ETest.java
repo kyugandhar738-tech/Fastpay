@@ -725,7 +725,7 @@ public class FastPayCompleteMerchantLifecycleE2ETest {
 
         // 3. Duplicate webhook acknowledged without re-execution
         var res3 = webhookService.ingestWebhook("PSP_A", validSignature, testPayload);
-        assertEquals(WebhookService.WebhookIngestionResult.SUCCESS, res3);
+        assertEquals(WebhookService.WebhookIngestionResult.DUPLICATE_ALREADY_PROCESSED, res3);
 
         // 4. Out-of-order transition rejected by state machine (SUCCESS -> PROCESSING is illegal)
         assertThrows(BusinessException.class, () -> {

@@ -16,12 +16,17 @@ public class OrderResponse {
     private OrderStatus status;
     private String receipt;
     private Map<String, Object> notes;
+    private Instant expiresAt;
     private Instant createdAt;
 
     public OrderResponse() {
     }
 
     public OrderResponse(UUID id, UUID merchantId, UUID customerId, Long amount, String currency, OrderStatus status, String receipt, Map<String, Object> notes, Instant createdAt) {
+        this(id, merchantId, customerId, amount, currency, status, receipt, notes, null, createdAt);
+    }
+
+    public OrderResponse(UUID id, UUID merchantId, UUID customerId, Long amount, String currency, OrderStatus status, String receipt, Map<String, Object> notes, Instant expiresAt, Instant createdAt) {
         this.id = id;
         this.merchantId = merchantId;
         this.customerId = customerId;
@@ -30,6 +35,7 @@ public class OrderResponse {
         this.status = status;
         this.receipt = receipt;
         this.notes = notes;
+        this.expiresAt = expiresAt;
         this.createdAt = createdAt;
     }
 
@@ -97,6 +103,14 @@ public class OrderResponse {
         this.notes = notes;
     }
 
+    public Instant getExpiresAt() {
+        return expiresAt;
+    }
+
+    public void setExpiresAt(Instant expiresAt) {
+        this.expiresAt = expiresAt;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }
@@ -118,6 +132,7 @@ public class OrderResponse {
         private OrderStatus status;
         private String receipt;
         private Map<String, Object> notes;
+        private Instant expiresAt;
         private Instant createdAt;
 
         public Builder id(UUID id) {
@@ -160,13 +175,18 @@ public class OrderResponse {
             return this;
         }
 
+        public Builder expiresAt(Instant expiresAt) {
+            this.expiresAt = expiresAt;
+            return this;
+        }
+
         public Builder createdAt(Instant createdAt) {
             this.createdAt = createdAt;
             return this;
         }
 
         public OrderResponse build() {
-            return new OrderResponse(id, merchantId, customerId, amount, currency, status, receipt, notes, createdAt);
+            return new OrderResponse(id, merchantId, customerId, amount, currency, status, receipt, notes, expiresAt, createdAt);
         }
     }
 }

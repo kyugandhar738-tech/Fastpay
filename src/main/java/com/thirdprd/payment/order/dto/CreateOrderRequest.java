@@ -3,6 +3,7 @@ package com.thirdprd.payment.order.dto;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
@@ -16,16 +17,22 @@ public class CreateOrderRequest {
     private String receipt;
     private UUID customerId;
     private Map<String, Object> notes;
+    private Instant expiresAt;
 
     public CreateOrderRequest() {
     }
 
     public CreateOrderRequest(Long amount, String currency, String receipt, UUID customerId, Map<String, Object> notes) {
+        this(amount, currency, receipt, customerId, notes, null);
+    }
+
+    public CreateOrderRequest(Long amount, String currency, String receipt, UUID customerId, Map<String, Object> notes, Instant expiresAt) {
         this.amount = amount;
         this.currency = currency != null ? currency : "INR";
         this.receipt = receipt;
         this.customerId = customerId;
         this.notes = notes;
+        this.expiresAt = expiresAt;
     }
 
     public Long getAmount() {
@@ -68,6 +75,14 @@ public class CreateOrderRequest {
         this.notes = notes;
     }
 
+    public Instant getExpiresAt() {
+        return expiresAt;
+    }
+
+    public void setExpiresAt(Instant expiresAt) {
+        this.expiresAt = expiresAt;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -78,6 +93,7 @@ public class CreateOrderRequest {
         private String receipt;
         private UUID customerId;
         private Map<String, Object> notes;
+        private Instant expiresAt;
 
         public Builder amount(Long amount) {
             this.amount = amount;
@@ -104,8 +120,13 @@ public class CreateOrderRequest {
             return this;
         }
 
+        public Builder expiresAt(Instant expiresAt) {
+            this.expiresAt = expiresAt;
+            return this;
+        }
+
         public CreateOrderRequest build() {
-            return new CreateOrderRequest(amount, currency, receipt, customerId, notes);
+            return new CreateOrderRequest(amount, currency, receipt, customerId, notes, expiresAt);
         }
     }
 }

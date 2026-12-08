@@ -18,16 +18,23 @@ public class CreatePaymentRequest {
 
     private String upiFlow; // "intent" or "collect"
 
+    private String currency;
+
     private Map<String, Object> notes;
 
     public CreatePaymentRequest() {
     }
 
     public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, Map<String, Object> notes) {
+        this(orderId, method, vpa, upiFlow, null, notes);
+    }
+
+    public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, String currency, Map<String, Object> notes) {
         this.orderId = orderId;
         this.method = method;
         this.vpa = vpa;
         this.upiFlow = upiFlow;
+        this.currency = currency;
         this.notes = notes;
     }
 
@@ -63,6 +70,14 @@ public class CreatePaymentRequest {
         this.upiFlow = upiFlow;
     }
 
+    public String getCurrency() {
+        return currency;
+    }
+
+    public void setCurrency(String currency) {
+        this.currency = currency;
+    }
+
     public Map<String, Object> getNotes() {
         return notes;
     }
@@ -80,6 +95,7 @@ public class CreatePaymentRequest {
         private String method;
         private String vpa;
         private String upiFlow;
+        private String currency;
         private Map<String, Object> notes;
 
         public Builder orderId(UUID orderId) {
@@ -102,13 +118,18 @@ public class CreatePaymentRequest {
             return this;
         }
 
+        public Builder currency(String currency) {
+            this.currency = currency;
+            return this;
+        }
+
         public Builder notes(Map<String, Object> notes) {
             this.notes = notes;
             return this;
         }
 
         public CreatePaymentRequest build() {
-            return new CreatePaymentRequest(orderId, method, vpa, upiFlow, notes);
+            return new CreatePaymentRequest(orderId, method, vpa, upiFlow, currency, notes);
         }
     }
 }

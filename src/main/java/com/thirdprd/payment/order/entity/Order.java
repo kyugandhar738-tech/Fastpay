@@ -36,6 +36,9 @@ public class Order {
     @Column(columnDefinition = "JSONB")
     private String notes;
 
+    @Column(name = "expires_at")
+    private Instant expiresAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -43,6 +46,10 @@ public class Order {
     }
 
     public Order(UUID id, UUID merchantId, UUID customerId, Long amount, String currency, OrderStatus status, String receipt, String notes, Instant createdAt) {
+        this(id, merchantId, customerId, amount, currency, status, receipt, notes, null, createdAt);
+    }
+
+    public Order(UUID id, UUID merchantId, UUID customerId, Long amount, String currency, OrderStatus status, String receipt, String notes, Instant expiresAt, Instant createdAt) {
         this.id = id;
         this.merchantId = merchantId;
         this.customerId = customerId;
@@ -51,6 +58,7 @@ public class Order {
         this.status = status != null ? status : OrderStatus.CREATED;
         this.receipt = receipt;
         this.notes = notes;
+        this.expiresAt = expiresAt;
         this.createdAt = createdAt != null ? createdAt : Instant.now();
     }
 
@@ -118,6 +126,14 @@ public class Order {
         this.notes = notes;
     }
 
+    public Instant getExpiresAt() {
+        return expiresAt;
+    }
+
+    public void setExpiresAt(Instant expiresAt) {
+        this.expiresAt = expiresAt;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }
@@ -139,6 +155,7 @@ public class Order {
         private OrderStatus status = OrderStatus.CREATED;
         private String receipt;
         private String notes;
+        private Instant expiresAt;
         private Instant createdAt = Instant.now();
 
         public Builder id(UUID id) {
@@ -181,13 +198,18 @@ public class Order {
             return this;
         }
 
+        public Builder expiresAt(Instant expiresAt) {
+            this.expiresAt = expiresAt;
+            return this;
+        }
+
         public Builder createdAt(Instant createdAt) {
             this.createdAt = createdAt;
             return this;
         }
 
         public Order build() {
-            return new Order(id, merchantId, customerId, amount, currency, status, receipt, notes, createdAt);
+            return new Order(id, merchantId, customerId, amount, currency, status, receipt, notes, expiresAt, createdAt);
         }
     }
 }
