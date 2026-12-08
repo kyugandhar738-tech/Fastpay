@@ -1,5 +1,6 @@
 package com.thirdprd.payment.routing.controller;
 
+import com.thirdprd.payment.common.dto.ApiResponse;
 import com.thirdprd.payment.payment.entity.Payment;
 import com.thirdprd.payment.payment.repository.PaymentRepository;
 import com.thirdprd.payment.provider.health.ProviderHealthEngine;
@@ -42,13 +43,13 @@ public class RoutingRulesController {
             Authentication authentication,
             @RequestParam(required = false) UUID merchantId) {
         if (authentication == null || !(authentication.getPrincipal() instanceof UUID authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("success", false, "error", "UNAUTHORIZED"));
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.error("UNAUTHORIZED", "Authentication required"));
         }
         if (merchantId != null && !merchantId.equals(authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("success", false, "error", "FORBIDDEN"));
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiResponse.error("FORBIDDEN", "Cannot access another merchant's routing rules"));
         }
         List<RoutingRule> rules = ruleRepository.findActiveRulesForMerchant(authMerchantId);
-        return ResponseEntity.ok(Map.of("success", true, "data", rules));
+        return ResponseEntity.ok(ApiResponse.success(rules));
     }
 
     @PostMapping("/rules")
@@ -56,13 +57,13 @@ public class RoutingRulesController {
             Authentication authentication,
             @RequestBody RoutingRule rule) {
         if (authentication == null || !(authentication.getPrincipal() instanceof UUID authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("success", false, "error", "UNAUTHORIZED"));
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.error("UNAUTHORIZED", "Authentication required"));
         }
         rule.setMerchantId(authMerchantId);
         if (rule.getCreatedAt() == null) rule.setCreatedAt(Instant.now());
         rule.setUpdatedAt(Instant.now());
         RoutingRule saved = ruleRepository.save(rule);
-        return ResponseEntity.ok(Map.of("success", true, "data", saved));
+        return ResponseEntity.ok(ApiResponse.success(saved));
     }
 
     @DeleteMapping("/rules/{id}")
@@ -70,22 +71,22 @@ public class RoutingRulesController {
             Authentication authentication,
             @PathVariable UUID id) {
         if (authentication == null || !(authentication.getPrincipal() instanceof UUID authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("success", false, "error", "UNAUTHORIZED"));
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.error("UNAUTHORIZED", "Authentication required"));
         }
         RoutingRule rule = ruleRepository.findById(id).orElse(null);
         if (rule == null) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("success", false, "error", "NOT_FOUND"));
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error("RESOURCE_NOT_FOUND", "Routing rule not found"));
         }
         if (rule.getMerchantId() == null || !rule.getMerchantId().equals(authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("success", false, "error", "FORBIDDEN"));
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiResponse.error("FORBIDDEN", "Cannot delete another merchant's routing rule"));
         }
         ruleRepository.deleteById(id);
-        return ResponseEntity.ok(Map.of("success", true, "message", "Routing rule removed"));
+        return ResponseEntity.ok(ApiResponse.success(Map.of("message", "Routing rule removed")));
     }
 
     @GetMapping("/providers/health")
     public ResponseEntity<?> getProviderHealthTelemetry() {
-        return ResponseEntity.ok(Map.of("success", true, "data", healthEngine.getAllTelemetry()));
+        return ResponseEntity.ok(ApiResponse.success(healthEngine.getAllTelemetry()));
     }
 
     @GetMapping("/decisions/{paymentId}")
@@ -93,15 +94,15 @@ public class RoutingRulesController {
             Authentication authentication,
             @PathVariable UUID paymentId) {
         if (authentication == null || !(authentication.getPrincipal() instanceof UUID authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("success", false, "error", "UNAUTHORIZED"));
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResponse.error("UNAUTHORIZED", "Authentication required"));
         }
         if (paymentRepository != null) {
             Payment payment = paymentRepository.findById(paymentId).orElse(null);
             if (payment != null && !authMerchantId.equals(payment.getMerchantId())) {
-                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("success", false, "error", "FORBIDDEN"));
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiResponse.error("FORBIDDEN", "Cannot access another merchant's routing decision"));
             }
         }
         RoutingDecision decision = decisionRepository.findByPaymentId(paymentId).orElse(null);
-        return ResponseEntity.ok(Map.of("success", true, "data", decision != null ? decision : Map.of()));
+        return ResponseEntity.ok(ApiResponse.success(decision != null ? decision : Map.of()));
     }
 }

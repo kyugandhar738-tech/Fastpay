@@ -2,6 +2,7 @@ package com.thirdprd.payment.order.dto;
 
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
 import java.util.Map;
@@ -14,6 +15,8 @@ public class CreateOrderRequest {
     private Long amount;
 
     private String currency = "INR";
+
+    @Size(max = 100, message = "Receipt must not exceed 100 characters")
     private String receipt;
     private UUID customerId;
     private Map<String, Object> notes;

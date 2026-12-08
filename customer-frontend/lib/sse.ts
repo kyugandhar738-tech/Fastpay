@@ -1,4 +1,4 @@
-import { PaymentResponse, getPayment, normalizePayment } from './api';
+import { PaymentResponse, getCheckoutTokenForPayment, getPayment, normalizePayment } from './api';
 
 export interface SseOptions {
   paymentId: string;
@@ -56,7 +56,9 @@ export class PaymentSseClient {
 
     // 3. Establish SSE EventSource Connection with resilient reconnect
     try {
-      const url = `${BASE_URL}/api/v1/payments/${paymentId}/stream`;
+      const chkToken = getCheckoutTokenForPayment(paymentId);
+      const tokenQuery = chkToken ? `?checkoutToken=${encodeURIComponent(chkToken)}` : '';
+      const url = `${BASE_URL}/api/v1/payments/${paymentId}/stream${tokenQuery}`;
       this.eventSource = new EventSource(url);
 
       this.eventSource.onmessage = (event) => {

@@ -64,6 +64,7 @@ public class ApiResponse<T> {
 
     public static class ErrorDetails {
         private String code;
+        private String message;
         private String description;
 
         public ErrorDetails() {
@@ -71,6 +72,7 @@ public class ApiResponse<T> {
 
         public ErrorDetails(String code, String description) {
             this.code = code;
+            this.message = description;
             this.description = description;
         }
 
@@ -82,12 +84,26 @@ public class ApiResponse<T> {
             this.code = code;
         }
 
+        public String getMessage() {
+            return message != null ? message : description;
+        }
+
+        public void setMessage(String message) {
+            this.message = message;
+            if (this.description == null) {
+                this.description = message;
+            }
+        }
+
         public String getDescription() {
-            return description;
+            return description != null ? description : message;
         }
 
         public void setDescription(String description) {
             this.description = description;
+            if (this.message == null) {
+                this.message = description;
+            }
         }
     }
 }

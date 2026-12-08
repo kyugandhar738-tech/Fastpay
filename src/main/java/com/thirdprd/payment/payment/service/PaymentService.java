@@ -224,6 +224,11 @@ public class PaymentService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Order has already been paid");
         }
 
+        if (request.getAmount() != null && !request.getAmount().equals(order.getAmount())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    "Payment amount (" + request.getAmount() + ") does not match order amount (" + order.getAmount() + ")");
+        }
+
         String orderCurrency = order.getCurrency() != null ? order.getCurrency().trim().toUpperCase() : "INR";
         if (!OrderService.SUPPORTED_CURRENCIES.contains(orderCurrency)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Unsupported order currency: " + orderCurrency);
@@ -321,6 +326,9 @@ public class PaymentService {
     }
 
     private void validateIdempotencyAmountMatch(UUID merchantId, String idempotencyKey, CreatePaymentRequest request, Payment existing) {
+        if (request != null && request.getAmount() != null && !request.getAmount().equals(existing.getAmount())) {
+            throw new com.thirdprd.payment.common.exception.IdempotencyConflictException(idempotencyKey);
+        }
         if (request != null && request.getOrderId() != null) {
             try {
                 Order order = orderService.getOrderEntity(merchantId, request.getOrderId());

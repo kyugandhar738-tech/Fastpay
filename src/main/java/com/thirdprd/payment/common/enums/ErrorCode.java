@@ -3,6 +3,8 @@ package com.thirdprd.payment.common.enums;
 public enum ErrorCode {
     BAD_REQUEST("BAD_REQUEST", "Invalid request parameters"),
     UNAUTHORIZED("UNAUTHORIZED", "Authentication failed or API key missing/invalid"),
+    FORBIDDEN("FORBIDDEN", "Insufficient permissions to access this resource."),
+    METHOD_NOT_ALLOWED("METHOD_NOT_ALLOWED", "HTTP method is not supported for this endpoint"),
     RESOURCE_NOT_FOUND("RESOURCE_NOT_FOUND", "Requested resource was not found"),
     IDEMPOTENCY_CONFLICT("IDEMPOTENCY_CONFLICT", "Idempotency key reused with different request payload"),
     INVALID_STATE_TRANSITION("INVALID_STATE_TRANSITION", "Invalid state transition requested"),

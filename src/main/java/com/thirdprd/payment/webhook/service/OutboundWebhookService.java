@@ -1,6 +1,7 @@
 package com.thirdprd.payment.webhook.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.thirdprd.payment.config.metrics.PaymentMetrics;
 import com.thirdprd.payment.payment.event.PaymentFailedEvent;
 import com.thirdprd.payment.payment.event.PaymentSucceededEvent;
 import com.thirdprd.payment.webhook.entity.MerchantWebhook;
@@ -43,6 +44,8 @@ public class OutboundWebhookService {
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
     private volatile RestClient restClient;
+    @Autowired(required = false)
+    private PaymentMetrics paymentMetrics;
 
     @Autowired
     public OutboundWebhookService(
@@ -185,6 +188,7 @@ public class OutboundWebhookService {
                 .findFirst()
                 .orElse(null);
 
+        long startNs = System.nanoTime();
         try {
             String safeUrl = WebhookUrlValidator.validateAndNormalize(delivery.getTargetUrl());
             String timestamp = String.valueOf(Instant.now().getEpochSecond());
@@ -202,17 +206,30 @@ public class OutboundWebhookService {
                     .toEntity(String.class);
 
             int statusCode = resp.getStatusCode().value();
+            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
             if (statusCode >= 200 && statusCode < 300) {
                 markDeliveredInTx(delivery.getId(), statusCode);
+                if (paymentMetrics != null) {
+                    paymentMetrics.recordOutboundWebhook(delivery.getEventType(), true, durationMs);
+                }
             } else {
                 markRetryOrFailedInTx(delivery.getId(), statusCode, "Unexpected HTTP status " + statusCode);
+                if (paymentMetrics != null) {
+                    paymentMetrics.recordOutboundWebhook(delivery.getEventType(), false, durationMs);
+                }
             }
         } catch (RestClientResponseException ex) {
             markRetryOrFailedInTx(delivery.getId(), ex.getStatusCode().value(),
                     "HTTP " + ex.getStatusCode().value() + ": " + ex.getMessage());
+            if (paymentMetrics != null) {
+                paymentMetrics.recordOutboundWebhook(delivery.getEventType(), false, (System.nanoTime() - startNs) / 1_000_000L);
+            }
         } catch (Exception ex) {
             markRetryOrFailedInTx(delivery.getId(), null,
                     ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
+            if (paymentMetrics != null) {
+                paymentMetrics.recordOutboundWebhook(delivery.getEventType(), false, (System.nanoTime() - startNs) / 1_000_000L);
+            }
         }
     }
 

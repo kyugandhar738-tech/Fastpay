@@ -17,7 +17,7 @@ import {
   ShieldCheck,
   Check
 } from 'lucide-react';
-import { API_BASE_URL } from '../../../lib/api';
+import { merchantFetch } from '../../../lib/api';
 
 export default function NetbankingManagementPage() {
   const [netbankingEnabled, setNetbankingEnabled] = useState(true);
@@ -51,32 +51,33 @@ export default function NetbankingManagementPage() {
     { id: 'idfcfirst', name: 'IDFC FIRST Bank', shortName: 'IDFC FIRST', code: 'IDFCFIRST', status: 'Enabled', type: 'Private', txnsToday: '3,540', successRate: '98.0%', bg: 'bg-purple-700' },
   ];
 
-  const [banksList, setBanksList] = useState(initialBanks);
+  const [banksList, setBanksList] = useState<any[]>([]);
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
     async function fetchBanks() {
+      setLoadError('');
       try {
-        const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-        const res = await fetch(`${API_BASE_URL}/api/v1/merchant/payment-methods/netbanking/banks`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await merchantFetch('/api/v1/merchant/payment-methods/netbanking/banks');
         const data = await res.json();
-        if (data.data && Array.isArray(data.data) && data.data.length > 0) {
-          // Merge real backend banks with frontend configuration state
-          const backendBanks = data.data.map((b: any, idx: number) => ({
-            id: b.code ? b.code.toLowerCase() : `bank_${idx}`,
-            name: b.name || b.code,
-            shortName: b.code || b.name,
-            code: b.code,
-            status: b.status === 'ENABLED' ? 'Enabled' : 'Disabled',
-            type: 'Public',
-            txnsToday: '1,200',
-            successRate: '98.0%',
-            bg: 'bg-blue-600'
-          }));
-          setBanksList(backendBanks);
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error?.message || `Failed to load netbanking banks (HTTP ${res.status})`);
         }
-      } catch (err) {}
+        const backendBanks = (data.data || []).map((b: any, idx: number) => ({
+          id: b.code ? b.code.toLowerCase() : `bank_${idx}`,
+          name: b.name || b.code,
+          shortName: b.code || b.name,
+          code: b.code,
+          status: b.status === 'ENABLED' ? 'Enabled' : 'Disabled',
+          type: 'Public',
+          txnsToday: '—',
+          successRate: '—',
+          bg: 'bg-blue-600'
+        }));
+        setBanksList(backendBanks);
+      } catch (err: any) {
+        setLoadError(err?.message || 'Unable to load merchant netbanking configuration');
+      }
     }
     fetchBanks();
   }, []);
@@ -103,16 +104,13 @@ export default function NetbankingManagementPage() {
     );
 
     try {
-      const token = sessionStorage.getItem('fastpay_merchant_key') || 'rzp_test_acme_key_001';
-      await fetch(`${API_BASE_URL}/api/v1/merchant/payment-methods/netbanking/toggle`, {
+      await merchantFetch('/api/v1/merchant/payment-methods/netbanking/toggle', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
         body: JSON.stringify({ code: code.toUpperCase(), status: newStatus.toUpperCase() })
       });
-    } catch (err) {}
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to persist bank status toggle');
+    }
   };
 
   const handleSelectAll = () => {

@@ -147,8 +147,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => {
-                sessionStorage.setItem('fastpay_merchant_key', 'rzp_test_acme_key_001');
-                router.push('/dashboard');
+                setErrorMessage('Google SSO is not configured in this environment. Please sign in with your registered email and password.');
               }}
               className="w-full py-2.5 border border-gray-300 hover:bg-gray-50 text-gray-700 font-bold text-xs rounded-lg transition-colors flex items-center justify-center space-x-2 shadow-2xs"
             >

@@ -1,11 +1,13 @@
 package com.thirdprd.payment.order.controller;
 
+import com.thirdprd.payment.api.CheckoutTokenService;
 import com.thirdprd.payment.common.dto.ApiResponse;
 import com.thirdprd.payment.idempotency.service.IdempotencyService;
 import com.thirdprd.payment.order.dto.CreateOrderRequest;
 import com.thirdprd.payment.order.dto.OrderResponse;
 import com.thirdprd.payment.order.service.OrderService;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -20,6 +22,9 @@ public class OrderController {
 
     private final OrderService orderService;
     private final IdempotencyService idempotencyService;
+
+    @Autowired(required = false)
+    private CheckoutTokenService checkoutTokenService;
 
     public OrderController(OrderService orderService, IdempotencyService idempotencyService) {
         this.orderService = orderService;
@@ -38,7 +43,13 @@ public class OrderController {
                 request,
                 HttpStatus.CREATED,
                 Optional::empty,
-                () -> orderService.createOrder(merchantId, request)
+                () -> {
+                    OrderResponse created = orderService.createOrder(merchantId, request);
+                    if (checkoutTokenService != null && created.getId() != null) {
+                        created.setCheckoutToken(checkoutTokenService.issueToken(created.getId(), null));
+                    }
+                    return created;
+                }
         );
     }
 
@@ -54,6 +65,9 @@ public class OrderController {
             @PathVariable("id") UUID id) {
 
         OrderResponse response = orderService.getOrder(merchantId, id);
+        if (checkoutTokenService != null && response.getId() != null) {
+            response.setCheckoutToken(checkoutTokenService.issueToken(response.getId(), null));
+        }
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 }

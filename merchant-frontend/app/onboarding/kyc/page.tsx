@@ -13,10 +13,12 @@ export default function OnboardingKycPage() {
   const [panNumber, setPanNumber] = useState('ABCDE1234F');
   const [gstinNumber, setGstinNumber] = useState('22AAAAA0000A1Z5');
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
+    setError('');
 
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/merchant/register`, {
@@ -32,16 +34,16 @@ export default function OnboardingKycPage() {
       });
 
       const data = await res.json();
-      if (data.data?.token) {
-        sessionStorage.setItem('fastpay_merchant_key', data.data.token);
-      } else {
-        sessionStorage.setItem('fastpay_merchant_key', 'rzp_test_acme_key_001');
+      if (!res.ok || !data?.data?.token) {
+        setError(data?.error?.message || 'Merchant registration failed. Please verify backend connectivity.');
+        return;
       }
-    } catch (err) {
-      sessionStorage.setItem('fastpay_merchant_key', 'rzp_test_acme_key_001');
+      sessionStorage.setItem('fastpay_merchant_key', data.data.token);
+      router.push('/dashboard');
+    } catch (err: any) {
+      setError(err?.message || 'Unable to reach FastPay onboarding service.');
     } finally {
       setLoading(false);
-      router.push('/dashboard');
     }
   };
 

@@ -29,4 +29,10 @@ public interface LedgerRepository extends JpaRepository<LedgerEntry, UUID> {
 
     @Query("SELECT COALESCE(SUM(l.amount), 0) FROM LedgerEntry l WHERE l.merchantId = :merchantId AND l.type IN ('DEBIT', 'FEE', 'TAX', 'REFUND_DEBIT')")
     Long calculateTotalDebits(@Param("merchantId") UUID merchantId);
+
+    @Query("SELECT l FROM LedgerEntry l WHERE l.merchantId = :merchantId " +
+            "AND l.type IN ('CREDIT', 'DEBIT', 'FEE', 'TAX', 'REFUND_DEBIT', 'REFUND_CREDIT') " +
+            "AND NOT EXISTS (SELECT 1 FROM com.thirdprd.payment.settlement.entity.SettlementItem si WHERE si.ledgerEntryId = l.id) " +
+            "ORDER BY l.createdAt ASC")
+    List<LedgerEntry> findUnsettledEntriesByMerchantId(@Param("merchantId") UUID merchantId);
 }

@@ -45,6 +45,9 @@ public class OrderService {
         if (!SUPPORTED_CURRENCIES.contains(currency)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Unsupported currency: " + currency);
         }
+        if (request.getReceipt() != null && request.getReceipt().length() > 100) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Receipt must not exceed 100 characters");
+        }
 
         Instant expiresAt = request.getExpiresAt() != null
                 ? request.getExpiresAt()

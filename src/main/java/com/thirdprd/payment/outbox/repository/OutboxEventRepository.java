@@ -26,5 +26,7 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
 
     @Query(value = "SELECT * FROM outbox_events WHERE id = :id AND status = 'PENDING' FOR UPDATE SKIP LOCKED", nativeQuery = true)
     Optional<OutboxEvent> lockPendingEventByIdForUpdate(@Param("id") UUID id);
+
+    long countByStatus(String status);
 }
 

@@ -36,6 +36,18 @@ public class Dispute {
     @Column(name = "response_deadline")
     private Instant responseDeadline;
 
+    @Column(name = "evidence_text")
+    private String evidenceText;
+
+    @Column(name = "evidence_submitted_at")
+    private Instant evidenceSubmittedAt;
+
+    @Column(name = "resolved_at")
+    private Instant resolvedAt;
+
+    @Column(name = "resolution_notes")
+    private String resolutionNotes;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -67,6 +79,15 @@ public class Dispute {
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
     public Instant getResponseDeadline() { return responseDeadline; }
+    public String getEvidenceText() { return evidenceText; }
+    public void setEvidenceText(String evidenceText) { this.evidenceText = evidenceText; }
+    public Instant getEvidenceSubmittedAt() { return evidenceSubmittedAt; }
+    public void setEvidenceSubmittedAt(Instant evidenceSubmittedAt) { this.evidenceSubmittedAt = evidenceSubmittedAt; }
+    public Instant getResolvedAt() { return resolvedAt; }
+    public void setResolvedAt(Instant resolvedAt) { this.resolvedAt = resolvedAt; }
+    public String getResolutionNotes() { return resolutionNotes; }
+    public void setResolutionNotes(String resolutionNotes) { this.resolutionNotes = resolutionNotes; }
+    public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
 

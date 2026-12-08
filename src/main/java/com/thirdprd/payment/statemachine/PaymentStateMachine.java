@@ -76,6 +76,14 @@ public class PaymentStateMachine {
                 PaymentStatus.SETTLED
         ));
 
+        TRANSITIONS.put(PaymentStatus.SETTLED, Set.of(
+                PaymentStatus.DISPUTED
+        ));
+
+        TRANSITIONS.put(PaymentStatus.DISPUTED, Set.of(
+                PaymentStatus.SUCCESS
+        ));
+
         TRANSITIONS.put(PaymentStatus.REFUND_PENDING, Set.of(
                 PaymentStatus.PARTIALLY_REFUNDED,
                 PaymentStatus.REFUNDED,

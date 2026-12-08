@@ -6,6 +6,7 @@ import com.thirdprd.payment.common.dto.ApiResponse;
 import com.thirdprd.payment.common.exception.ResourceNotFoundException;
 import com.thirdprd.payment.common.exception.UnauthorizedException;
 import com.thirdprd.payment.config.security.JwtService;
+import com.thirdprd.payment.config.security.LoginRateLimiterService;
 import com.thirdprd.payment.dispute.entity.Dispute;
 import com.thirdprd.payment.dispute.repository.DisputeRepository;
 import com.thirdprd.payment.invoice.entity.Invoice;
@@ -45,7 +46,6 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
 @RequestMapping("/api/v1/merchant")
@@ -55,14 +55,19 @@ public class MerchantPlatformController {
 
     // Constant-Time Timing Attack Mitigation Hash
     private static final String DUMMY_HASH = "$2a$10$abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklm";
+    private static final Set<String> ALLOWED_TEAM_ROLES = Set.of("OWNER", "ADMIN", "FINANCE", "DEVELOPER", "VIEWER", "MEMBER");
 
-    // Rate Limiting Tracking: Email -> Failed Attempt Counter + Lockout Timestamp
-    private static final Map<String, Integer> failedAttempts = new ConcurrentHashMap<>();
-    private static final Map<String, Long> lockoutTimestamps = new ConcurrentHashMap<>();
+    private final LoginRateLimiterService fallbackLoginRateLimiter = new LoginRateLimiterService(null, 5, 15);
 
-    // In-Memory Storage for Bank & Team Configurations
-    private static final Map<String, Map<String, Object>> netbankingBanksDb = new ConcurrentHashMap<>();
-    private static final Map<String, Map<String, Object>> teamMembersDb = new ConcurrentHashMap<>();
+    private static final String[][] DEFAULT_NETBANKING_BANKS = {
+            {"SBI", "State Bank of India"}, {"HDFC", "HDFC Bank"}, {"ICICI", "ICICI Bank"},
+            {"AXIS", "Axis Bank"}, {"KOTAK", "Kotak Mahindra Bank"}, {"PNB", "Punjab National Bank"},
+            {"BOB", "Bank of Baroda"}, {"CANARA", "Canara Bank"}, {"UNION", "Union Bank of India"},
+            {"IDFC", "IDFC First Bank"}, {"INDUSIND", "IndusInd Bank"}, {"YES", "YES BANK"},
+            {"FEDERAL", "Federal Bank"}, {"BOI", "Bank of India"}, {"INDIAN", "Indian Bank"},
+            {"CENTRAL", "Central Bank of India"}, {"UCO", "UCO Bank"}, {"AU_SFB", "AU Small Finance Bank"},
+            {"RBL", "RBL Bank"}, {"SIB", "South Indian Bank"}
+    };
 
     private final UserRepository userRepository;
     private final AuditLogRepository auditLogRepository;
@@ -83,6 +88,16 @@ public class MerchantPlatformController {
     private RefundRepository refundRepository;
     @Autowired(required = false)
     private MerchantApiKeyRepository apiKeyRepository;
+    @Autowired(required = false)
+    private LoginRateLimiterService loginRateLimiterService;
+    @Autowired(required = false)
+    private com.thirdprd.payment.merchant.repository.MerchantNetbankingBankRepository netbankingBankRepository;
+    @Autowired(required = false)
+    private com.thirdprd.payment.merchant.repository.MerchantTeamMemberRepository teamMemberRepository;
+    @Autowired(required = false)
+    private com.thirdprd.payment.settlement.service.SettlementService settlementService;
+    @Autowired(required = false)
+    private com.thirdprd.payment.dispute.service.DisputeService disputeService;
 
     @Autowired
     public MerchantPlatformController(
@@ -105,30 +120,30 @@ public class MerchantPlatformController {
         this.paymentLinkRepository = paymentLinkRepository;
         this.jwtService = jwtService;
         this.paymentMethodRepository = paymentMethodRepository;
-
-        // Seed Default Netbanking Banks (20 Top Indian Banks)
-        seedDefaultBanks();
     }
 
-    private void seedDefaultBanks() {
-        String[] bankCodes = {
-                "SBI", "HDFC", "ICICI", "AXIS", "KOTAK",
-                "PNB", "BOB", "CANARA", "UNION", "IDFC",
-                "INDUSIND", "YES", "FEDERAL", "BOI", "INDIAN",
-                "CENTRAL", "UCO", "AU_SFB", "RBL", "SIB"
-        };
-        String[] bankNames = {
-                "State Bank of India", "HDFC Bank", "ICICI Bank", "Axis Bank", "Kotak Mahindra Bank",
-                "Punjab National Bank", "Bank of Baroda", "Canara Bank", "Union Bank of India", "IDFC First Bank",
-                "IndusInd Bank", "YES BANK", "Federal Bank", "Bank of India", "Indian Bank",
-                "Central Bank of India", "UCO Bank", "AU Small Finance Bank", "RBL Bank", "South Indian Bank"
-        };
-        for (int i = 0; i < bankCodes.length; i++) {
-            Map<String, Object> bank = new HashMap<>();
-            bank.put("code", bankCodes[i]);
-            bank.put("name", bankNames[i]);
-            bank.put("status", "ENABLED");
-            netbankingBanksDb.put(bankCodes[i], bank);
+    private List<com.thirdprd.payment.merchant.entity.MerchantNetbankingBank> ensureMerchantBanksSeeded(UUID merchantId) {
+        if (netbankingBankRepository == null) {
+            return List.of();
+        }
+        List<com.thirdprd.payment.merchant.entity.MerchantNetbankingBank> existing =
+                netbankingBankRepository.findByMerchantIdOrderByBankCodeAsc(merchantId);
+        if (!existing.isEmpty()) {
+            return existing;
+        }
+        List<com.thirdprd.payment.merchant.entity.MerchantNetbankingBank> seeded = new ArrayList<>();
+        for (String[] pair : DEFAULT_NETBANKING_BANKS) {
+            com.thirdprd.payment.merchant.entity.MerchantNetbankingBank row = new com.thirdprd.payment.merchant.entity.MerchantNetbankingBank();
+            row.setMerchantId(merchantId);
+            row.setBankCode(pair[0]);
+            row.setBankName(pair[1]);
+            row.setStatus("ENABLED");
+            seeded.add(row);
+        }
+        try {
+            return netbankingBankRepository.saveAll(seeded);
+        } catch (Exception e) {
+            return netbankingBankRepository.findByMerchantIdOrderByBankCodeAsc(merchantId);
         }
     }
 
@@ -147,17 +162,13 @@ public class MerchantPlatformController {
         }
 
         String normalizedEmail = email.trim().toLowerCase();
+        LoginRateLimiterService rateLimiter = loginRateLimiterService != null
+                ? loginRateLimiterService : fallbackLoginRateLimiter;
 
-        // 1. Rate Limiting / Lockout Check
-        Long lockoutUntil = lockoutTimestamps.get(normalizedEmail);
-        if (lockoutUntil != null) {
-            if (System.currentTimeMillis() < lockoutUntil) {
-                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                        .body(ApiResponse.error("RATE_LIMIT_EXCEEDED", "Too many failed attempts. Account temporarily locked for 15 minutes."));
-            } else {
-                lockoutTimestamps.remove(normalizedEmail);
-                failedAttempts.remove(normalizedEmail);
-            }
+        // 1. Distributed Redis-backed Rate Limiting / Lockout Check
+        if (rateLimiter.isLockedOut(normalizedEmail)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(ApiResponse.error("RATE_LIMIT_EXCEEDED", "Too many failed attempts. Account temporarily locked for 15 minutes."));
         }
 
         // 2. User Lookup & Constant-Time Validation
@@ -172,25 +183,19 @@ public class MerchantPlatformController {
         }
 
         if (!passwordMatches) {
-            if (failedAttempts.size() > 10_000) {
-                long now = System.currentTimeMillis();
-                lockoutTimestamps.entrySet().removeIf(entry -> entry.getValue() < now);
-                failedAttempts.keySet().retainAll(lockoutTimestamps.keySet());
-            }
-            int attempts = failedAttempts.getOrDefault(normalizedEmail, 0) + 1;
-            failedAttempts.put(normalizedEmail, attempts);
-            if (attempts >= 5) {
-                lockoutTimestamps.put(normalizedEmail, System.currentTimeMillis() + (15 * 60 * 1000L));
-            }
+            rateLimiter.recordFailedAttempt(normalizedEmail);
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(ApiResponse.error("UNAUTHORIZED", "Invalid email or password"));
         }
 
-        // Reset failed attempt tracking on successful login
-        failedAttempts.remove(normalizedEmail);
-        lockoutTimestamps.remove(normalizedEmail);
-
         User user = userOpt.get();
+        if (Boolean.FALSE.equals(user.getIsActive())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.error("ACCOUNT_DISABLED", "This user account has been disabled"));
+        }
+
+        // Reset failed attempt tracking on successful login
+        rateLimiter.reset(normalizedEmail);
         UUID merchantId = resolveOrCreateMerchantId(user.getEmail(), user.getName());
 
         // Issue HMAC-SHA256 JWT Token
@@ -236,6 +241,10 @@ public class MerchantPlatformController {
         if (email == null || email.isBlank() || password == null || password.isBlank()) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(ApiResponse.error("BAD_REQUEST", "Email and password are required"));
+        }
+        if (password.trim().length() < 8) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(ApiResponse.error("WEAK_PASSWORD", "Password must be at least 8 characters long"));
         }
 
         String normalizedEmail = email.trim().toLowerCase();
@@ -288,19 +297,6 @@ public class MerchantPlatformController {
                     "action", log.getAction(),
                     "resource", log.getResourceType() + " (" + (log.getResourceId() != null ? log.getResourceId() : "--") + ")",
                     "ip", log.getIpAddress() != null ? log.getIpAddress() : "127.0.0.1",
-                    "status", "Success"
-            ));
-        }
-
-        if (logs.isEmpty()) {
-            // Seed a clean initial login audit log
-            logs.add(Map.of(
-                    "id", "audit_" + UUID.randomUUID().toString().substring(0, 8),
-                    "timestamp", Instant.now().toString(),
-                    "user", "Merchant Owner",
-                    "action", "Merchant Dashboard Session Created",
-                    "resource", "AUTH_SESSION",
-                    "ip", "127.0.0.1",
                     "status", "Success"
             ));
         }
@@ -376,25 +372,48 @@ public class MerchantPlatformController {
     }
 
     @GetMapping("/payment-methods/netbanking/banks")
-    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getNetbankingBanks() {
-        List<Map<String, Object>> banks = new ArrayList<>(netbankingBanksDb.values());
-        return ResponseEntity.ok(ApiResponse.success(banks));
+    public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getNetbankingBanks(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        List<com.thirdprd.payment.merchant.entity.MerchantNetbankingBank> banks = ensureMerchantBanksSeeded(merchantId);
+        List<Map<String, Object>> response = new ArrayList<>(banks.size());
+        for (com.thirdprd.payment.merchant.entity.MerchantNetbankingBank bank : banks) {
+            response.add(Map.of(
+                    "code", bank.getBankCode(),
+                    "name", bank.getBankName(),
+                    "status", bank.getStatus()
+            ));
+        }
+        return ResponseEntity.ok(ApiResponse.success(response));
     }
 
     @PutMapping("/payment-methods/netbanking/toggle")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> toggleNetbankingBank(@RequestBody Map<String, String> request) {
-        String code = request.get("code");
+    public ResponseEntity<ApiResponse<Map<String, Object>>> toggleNetbankingBank(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, String> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String code = request.get("code") != null ? request.get("code").trim().toUpperCase() : null;
         String status = request.get("status"); // "ENABLED" or "DISABLED"
 
-        if (code == null || !netbankingBanksDb.containsKey(code)) {
+        ensureMerchantBanksSeeded(merchantId);
+        Optional<com.thirdprd.payment.merchant.entity.MerchantNetbankingBank> bankOpt = (code != null && netbankingBankRepository != null)
+                ? netbankingBankRepository.findByMerchantIdAndBankCode(merchantId, code)
+                : Optional.empty();
+        if (bankOpt.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(ApiResponse.error("NOT_FOUND", "Bank code not found"));
         }
 
-        Map<String, Object> bank = netbankingBanksDb.get(code);
-        bank.put("status", status != null ? status : "ENABLED");
+        com.thirdprd.payment.merchant.entity.MerchantNetbankingBank bank = bankOpt.get();
+        bank.setStatus(status != null ? status.trim().toUpperCase() : "ENABLED");
+        bank.setUpdatedAt(Instant.now());
+        bank = netbankingBankRepository.save(bank);
 
-        return ResponseEntity.ok(ApiResponse.success(bank));
+        return ResponseEntity.ok(ApiResponse.success(Map.of(
+                "code", bank.getBankCode(),
+                "name", bank.getBankName(),
+                "status", bank.getStatus()
+        )));
     }
 
     // =========================================================================
@@ -504,27 +523,45 @@ public class MerchantPlatformController {
     }
 
     // =========================================================================
-    // PART F: DISPUTES BACKEND
+    // PART F: DISPUTES & CHARGEBACKS LIFECYCLE
     // =========================================================================
 
     @GetMapping("/disputes")
     public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getDisputes(@RequestHeader(value = "Authorization", required = false) String authHeader) {
         UUID merchantId = extractMerchantId(authHeader);
-        List<Dispute> list = disputeRepository.findByMerchantId(merchantId);
+        List<Dispute> list = disputeService != null
+                ? disputeService.getDisputes(merchantId)
+                : disputeRepository.findByMerchantIdOrderByCreatedAtDesc(merchantId);
 
         List<Map<String, Object>> response = new ArrayList<>();
         for (Dispute d : list) {
-            response.add(Map.of(
-                    "id", d.getDisputeId(),
-                    "paymentId", d.getPaymentId().toString(),
-                    "amount", d.getAmount(),
-                    "reason", d.getReason(),
-                    "status", d.getStatus(),
-                    "dueDate", d.getResponseDeadline() != null ? d.getResponseDeadline().toString() : "Tomorrow"
-            ));
+            response.add(toDisputeMap(d));
         }
 
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @PostMapping("/disputes")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> openDispute(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (disputeService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error("SERVICE_UNAVAILABLE", "Dispute service unavailable"));
+        }
+        Object paymentIdObj = request.get("paymentId");
+        if (paymentIdObj == null || String.valueOf(paymentIdObj).isBlank()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(ApiResponse.error("BAD_REQUEST", "paymentId is required"));
+        }
+        UUID paymentId = UUID.fromString(String.valueOf(paymentIdObj));
+        Long amountPaise = request.get("amount") != null ? ((Number) request.get("amount")).longValue() : null;
+        String reason = request.get("reason") != null ? String.valueOf(request.get("reason")) : "CUSTOMER_DISPUTE";
+
+        Dispute dispute = disputeService.openDispute(merchantId, paymentId, amountPaise, reason);
+        logAuditAction(merchantId, null, "Merchant", "DISPUTE_OPENED", "DISPUTE", dispute.getDisputeId());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(toDisputeMap(dispute)));
     }
 
     @PostMapping("/disputes/{id}/respond")
@@ -533,74 +570,120 @@ public class MerchantPlatformController {
             @PathVariable String id,
             @RequestBody Map<String, String> request) {
         UUID merchantId = extractMerchantId(authHeader);
-        Dispute dispute = disputeRepository.findByMerchantIdAndDisputeId(merchantId, id)
-                .orElseThrow(() -> new ResourceNotFoundException("Dispute", id));
-
-        dispute.setStatus("UNDER_REVIEW");
-        dispute.setUpdatedAt(Instant.now());
-        disputeRepository.save(dispute);
-
         String textEvidence = request.get("evidenceText");
+        Dispute dispute;
+        if (disputeService != null) {
+            dispute = disputeService.submitEvidence(merchantId, id, textEvidence != null ? textEvidence : "Evidence submitted");
+        } else {
+            dispute = disputeRepository.findByMerchantIdAndDisputeId(merchantId, id)
+                    .orElseThrow(() -> new ResourceNotFoundException("Dispute", id));
+            dispute.setStatus("UNDER_REVIEW");
+            dispute.setEvidenceText(textEvidence);
+            dispute.setEvidenceSubmittedAt(Instant.now());
+            dispute.setUpdatedAt(Instant.now());
+            dispute = disputeRepository.save(dispute);
+        }
+
         logAuditAction(merchantId, null, "Merchant", "DISPUTE_RESPONDED", "DISPUTE", id);
 
-        Map<String, Object> response = Map.of(
-                "disputeId", dispute.getDisputeId(),
-                "status", dispute.getStatus(),
-                "evidenceSubmitted", textEvidence != null ? textEvidence : "Evidence document attached",
-                "updatedAt", dispute.getUpdatedAt().toString()
-        );
-
+        Map<String, Object> response = new LinkedHashMap<>(toDisputeMap(dispute));
+        response.put("disputeId", dispute.getDisputeId());
+        response.put("evidenceSubmitted", dispute.getEvidenceText() != null ? dispute.getEvidenceText() : "Evidence submitted");
+        response.put("updatedAt", dispute.getUpdatedAt().toString());
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @PostMapping("/disputes/{id}/resolve")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> resolveDispute(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String id,
+            @RequestBody Map<String, String> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (disputeService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error("SERVICE_UNAVAILABLE", "Dispute service unavailable"));
+        }
+        String outcome = request.get("outcome");
+        String notes = request.get("resolutionNotes");
+        Dispute dispute = disputeService.resolveDispute(merchantId, id, outcome, notes);
+        logAuditAction(merchantId, null, "Merchant", "DISPUTE_RESOLVED_" + dispute.getStatus(), "DISPUTE", id);
+        return ResponseEntity.ok(ApiResponse.success(toDisputeMap(dispute)));
+    }
+
+    private Map<String, Object> toDisputeMap(Dispute d) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", d.getDisputeId());
+        row.put("disputeId", d.getDisputeId());
+        row.put("paymentId", d.getPaymentId().toString());
+        row.put("amount", d.getAmount());
+        row.put("reason", d.getReason());
+        row.put("status", d.getStatus());
+        row.put("dueDate", d.getResponseDeadline() != null ? d.getResponseDeadline().toString() : "");
+        row.put("evidenceText", d.getEvidenceText() != null ? d.getEvidenceText() : "");
+        row.put("evidenceSubmittedAt", d.getEvidenceSubmittedAt() != null ? d.getEvidenceSubmittedAt().toString() : null);
+        row.put("resolvedAt", d.getResolvedAt() != null ? d.getResolvedAt().toString() : null);
+        row.put("resolutionNotes", d.getResolutionNotes() != null ? d.getResolutionNotes() : "");
+        return row;
+    }
+
     // =========================================================================
-    // PART G: REAL SETTLEMENTS CALCULATION ENGINE (READ-ONLY DERIVED)
+    // PART G: REAL SETTLEMENTS & PAYOUT ENGINE
     // =========================================================================
 
     @GetMapping("/settlements")
     public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getSettlements(@RequestHeader(value = "Authorization", required = false) String authHeader) {
         UUID merchantId = extractMerchantId(authHeader);
-        List<Settlement> dbSettlements = settlementRepository.findByMerchantId(merchantId);
+        List<Settlement> dbSettlements = settlementService != null
+                ? settlementService.getMerchantSettlements(merchantId)
+                : settlementRepository.findByMerchantIdOrderBySettlementDateDescCreatedAtDesc(merchantId);
 
         List<Map<String, Object>> response = new ArrayList<>();
         for (Settlement s : dbSettlements) {
-            response.add(Map.of(
-                    "id", s.getSettlementId(),
-                    "date", s.getSettlementDate().toString(),
-                    "grossAmount", s.getGrossAmount(),
-                    "fees", s.getFees(),
-                    "gst", s.getGst(),
-                    "refunds", s.getRefunds(),
-                    "netAmount", s.getNetAmount(),
-                    "status", s.getStatus(),
-                    "utr", "UTR" + System.currentTimeMillis()
-            ));
-        }
-
-        if (response.isEmpty()) {
-            // Centralized FeePolicy breakdown (removed hardcoded 2% divergence)
-            long grossAmount = 500000L; // ₹5,000.00
-            com.thirdprd.payment.ledger.service.FeePolicy.FeeBreakdown breakdown =
-                    new com.thirdprd.payment.ledger.service.FeePolicy().calculate(grossAmount);
-            long fees = breakdown.feePaise();
-            long gst = breakdown.gstPaise();
-            long refunds = 0L;
-            long netAmount = breakdown.netPaise();
-
-            response.add(Map.of(
-                    "id", "set_10928",
-                    "date", LocalDate.now().toString(),
-                    "grossAmount", grossAmount,
-                    "fees", fees,
-                    "gst", gst,
-                    "refunds", refunds,
-                    "netAmount", netAmount,
-                    "status", "PROCESSED",
-                    "utr", "UTR" + System.currentTimeMillis()
-            ));
+            response.add(toSettlementMap(s));
         }
 
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/settlements/summary")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getSettlementSummary(@RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (settlementService == null) {
+            return ResponseEntity.ok(ApiResponse.success(Map.of(
+                    "merchantId", merchantId.toString(),
+                    "unsettledBalancePaise", 0L,
+                    "settledTotalPaise", 0L,
+                    "settlementCount", 0
+            )));
+        }
+        return ResponseEntity.ok(ApiResponse.success(settlementService.getSettlementSummary(merchantId)));
+    }
+
+    @PostMapping("/settlements")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> createSettlementPayout(@RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (settlementService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error("SERVICE_UNAVAILABLE", "Settlement service unavailable"));
+        }
+        Settlement settlement = settlementService.settleMerchantNow(merchantId);
+        logAuditAction(merchantId, null, "Merchant", "ACTION_SETTLEMENT_PROCESSED", "SETTLEMENT", settlement.getSettlementId());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(toSettlementMap(settlement)));
+    }
+
+    private Map<String, Object> toSettlementMap(Settlement s) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", s.getSettlementId());
+        row.put("date", s.getSettlementDate().toString());
+        row.put("grossAmount", s.getGrossAmount());
+        row.put("fees", s.getFees());
+        row.put("gst", s.getGst());
+        row.put("refunds", s.getRefunds());
+        row.put("adjustments", s.getAdjustments() != null ? s.getAdjustments() : 0L);
+        row.put("netAmount", s.getNetAmount());
+        row.put("status", s.getStatus());
+        row.put("utr", s.getUtr() != null ? s.getUtr() : "");
+        return row;
     }
 
     // =========================================================================
@@ -679,7 +762,18 @@ public class MerchantPlatformController {
             @RequestBody Map<String, Object> request) {
         UUID merchantId = extractMerchantId(authHeader);
         Long amount = request.get("amount") != null ? ((Number) request.get("amount")).longValue() : 10000L;
-        String desc = (String) request.get("description");
+        if (amount < 100) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(ApiResponse.error("BAD_REQUEST", "Minimum payment link amount is 100 minor units"));
+        }
+        int maxUses = request.get("maxUses") != null ? ((Number) request.get("maxUses")).intValue() : 1;
+        if (maxUses < 1) {
+            maxUses = 1;
+        }
+        long expiresInSec = request.get("expiresInSeconds") != null
+                ? ((Number) request.get("expiresInSeconds")).longValue()
+                : 7L * 24 * 3600;
+        String desc = request.get("description") != null ? String.valueOf(request.get("description")) : null;
 
         String shortCode = "plink_" + UUID.randomUUID().toString().substring(0, 8);
         PaymentLink link = PaymentLink.builder()
@@ -689,7 +783,8 @@ public class MerchantPlatformController {
                 .description(desc != null ? desc : "FastPay Payment Link")
                 .shortCode(shortCode)
                 .status("ACTIVE")
-                .expiresAt(Instant.now().plusSeconds(7 * 24 * 3600))
+                .maxUses(maxUses)
+                .expiresAt(Instant.now().plusSeconds(expiresInSec))
                 .build();
         link = paymentLinkRepository.save(link);
 
@@ -697,7 +792,10 @@ public class MerchantPlatformController {
                 "id", link.getPaymentLinkId(),
                 "shortCode", link.getShortCode(),
                 "amount", link.getAmount(),
-                "status", link.getStatus()
+                "status", link.getStatus(),
+                "maxUses", link.getMaxUses(),
+                "usedCount", link.getUsedCount(),
+                "expiresAt", link.getExpiresAt() != null ? link.getExpiresAt().toString() : ""
         );
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(data));
@@ -707,13 +805,26 @@ public class MerchantPlatformController {
     public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getTeamMembers(
             @RequestHeader(value = "Authorization", required = false) String authHeader) {
         UUID merchantId = extractMerchantId(authHeader);
-        String prefix = merchantId + ":";
-        List<Map<String, Object>> members = teamMembersDb.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(prefix))
-                .map(Map.Entry::getValue)
-                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-        if (members.isEmpty()) {
-            members.add(Map.of("email", "owner@company.com", "name", "Merchant Owner", "role", "OWNER", "status", "ACTIVE"));
+        List<Map<String, Object>> members = new ArrayList<>();
+        if (teamMemberRepository != null) {
+            for (com.thirdprd.payment.merchant.entity.MerchantTeamMember m :
+                    teamMemberRepository.findByMerchantIdOrderByCreatedAtAsc(merchantId)) {
+                members.add(Map.of(
+                        "id", m.getId().toString(),
+                        "email", m.getEmail(),
+                        "name", m.getName(),
+                        "role", m.getRole(),
+                        "status", m.getStatus()
+                ));
+            }
+        }
+        if (members.isEmpty() && merchantRepository != null) {
+            merchantRepository.findById(merchantId).ifPresent(m -> members.add(Map.of(
+                    "email", m.getEmail(),
+                    "name", m.getName(),
+                    "role", "OWNER",
+                    "status", "ACTIVE"
+            )));
         }
         return ResponseEntity.ok(ApiResponse.success(members));
     }
@@ -723,17 +834,47 @@ public class MerchantPlatformController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestBody Map<String, String> request) {
         UUID merchantId = extractMerchantId(authHeader);
-        String email = request.get("email");
-        String role = request.get("role");
+        String email = request.get("email") != null ? request.get("email").trim().toLowerCase() : null;
+        if (email == null || email.isBlank() || !email.contains("@")) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(ApiResponse.error("BAD_REQUEST", "Valid team member email is required"));
+        }
+        String role = request.get("role") != null && !request.get("role").isBlank()
+                ? request.get("role").trim().toUpperCase() : "MEMBER";
+        if (!ALLOWED_TEAM_ROLES.contains(role)) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(ApiResponse.error("BAD_REQUEST", "Invalid team member role: " + role));
+        }
+        String name = request.get("name") != null && !request.get("name").isBlank()
+                ? request.get("name").trim() : email.split("@")[0];
+
+        if (teamMemberRepository == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error("SERVICE_UNAVAILABLE", "Team persistence unavailable"));
+        }
+
+        com.thirdprd.payment.merchant.entity.MerchantTeamMember entity =
+                teamMemberRepository.findByMerchantIdAndEmail(merchantId, email)
+                        .orElseGet(com.thirdprd.payment.merchant.entity.MerchantTeamMember::new);
+        entity.setMerchantId(merchantId);
+        entity.setEmail(email);
+        entity.setName(name);
+        entity.setRole(role);
+        if (entity.getId() == null) {
+            entity.setStatus("INVITED");
+            entity.setCreatedAt(Instant.now());
+        }
+        entity.setUpdatedAt(Instant.now());
+        entity = teamMemberRepository.save(entity);
+        logAuditAction(merchantId, merchantId, "Merchant", "TEAM_MEMBER_INVITED", "TEAM_MEMBER", entity.getId().toString());
 
         Map<String, Object> member = Map.of(
-                "email", email != null ? email : "member@company.com",
-                "name", email != null ? email.split("@")[0] : "Team Member",
-                "role", role != null ? role : "MEMBER",
-                "status", "INVITED"
+                "id", entity.getId().toString(),
+                "email", entity.getEmail(),
+                "name", entity.getName(),
+                "role", entity.getRole(),
+                "status", entity.getStatus()
         );
-        teamMembersDb.put(merchantId + ":" + (email != null ? email : UUID.randomUUID()), member);
-
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(member));
     }
 
@@ -869,6 +1010,55 @@ public class MerchantPlatformController {
         data.put("isTestMode", isTestMode);
         data.put("createdAt", entity.getCreatedAt().toString());
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(data));
+    }
+
+    @DeleteMapping("/api-keys/{keyId}")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> revokeMerchantApiKeyDelete(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String keyId) {
+        return revokeMerchantApiKey(authHeader, keyId);
+    }
+
+    @PostMapping("/api-keys/{keyId}/revoke")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> revokeMerchantApiKey(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable String keyId) {
+        UUID merchantId = extractMerchantId(authHeader);
+        if (apiKeyRepository == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error("SERVICE_UNAVAILABLE", "API key repository unavailable"));
+        }
+
+        Optional<MerchantApiKey> keyOpt = apiKeyRepository.findByKeyId(keyId);
+        if (keyOpt.isEmpty()) {
+            try {
+                keyOpt = apiKeyRepository.findById(UUID.fromString(keyId));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (keyOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiResponse.error("NOT_FOUND", "API key not found"));
+        }
+
+        MerchantApiKey key = keyOpt.get();
+        if (!merchantId.equals(key.getMerchantId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.error("FORBIDDEN", "Access denied to revoke another merchant's API key"));
+        }
+
+        if (key.getRevokedAt() == null) {
+            key.setRevokedAt(Instant.now());
+            key = apiKeyRepository.save(key);
+            logAuditAction(merchantId, merchantId, "Merchant", "ACTION_API_KEY_REVOKED", "API_KEY", key.getKeyId());
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("id", key.getId().toString());
+        data.put("keyId", key.getKeyId());
+        data.put("revokedAt", key.getRevokedAt().toString());
+        data.put("status", "REVOKED");
+        return ResponseEntity.ok(ApiResponse.success(data));
     }
 
     // =========================================================================

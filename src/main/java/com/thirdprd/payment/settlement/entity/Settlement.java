@@ -49,6 +49,9 @@ public class Settlement {
     @Column(name = "processed_at")
     private Instant processedAt;
 
+    @Column(name = "utr", length = 64)
+    private String utr;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -57,7 +60,7 @@ public class Settlement {
 
     public Settlement() {}
 
-    public Settlement(UUID id, String settlementId, UUID merchantId, Long grossAmount, Long fees, Long gst, Long refunds, Long adjustments, Long netAmount, String currency, String status, LocalDate settlementDate, Instant processedAt, Instant createdAt, Instant updatedAt) {
+    public Settlement(UUID id, String settlementId, UUID merchantId, Long grossAmount, Long fees, Long gst, Long refunds, Long adjustments, Long netAmount, String currency, String status, LocalDate settlementDate, Instant processedAt, String utr, Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.settlementId = settlementId;
         this.merchantId = merchantId;
@@ -71,6 +74,7 @@ public class Settlement {
         this.status = status != null ? status : "PROCESSED";
         this.settlementDate = settlementDate != null ? settlementDate : LocalDate.now();
         this.processedAt = processedAt;
+        this.utr = utr;
         this.createdAt = createdAt != null ? createdAt : Instant.now();
         this.updatedAt = updatedAt != null ? updatedAt : Instant.now();
     }
@@ -82,9 +86,15 @@ public class Settlement {
     public Long getFees() { return fees; }
     public Long getGst() { return gst; }
     public Long getRefunds() { return refunds; }
+    public Long getAdjustments() { return adjustments; }
+    public void setAdjustments(Long adjustments) { this.adjustments = adjustments; }
     public Long getNetAmount() { return netAmount; }
+    public String getCurrency() { return currency; }
     public String getStatus() { return status; }
     public LocalDate getSettlementDate() { return settlementDate != null ? settlementDate : LocalDate.now(); }
+    public Instant getProcessedAt() { return processedAt; }
+    public String getUtr() { return utr; }
+    public void setUtr(String utr) { this.utr = utr; }
 
     public static SettlementBuilder builder() { return new SettlementBuilder(); }
 
@@ -101,6 +111,7 @@ public class Settlement {
         private String currency = "INR";
         private String status = "PROCESSED";
         private LocalDate settlementDate = LocalDate.now();
+        private String utr;
 
         public SettlementBuilder id(UUID id) { this.id = id; return this; }
         public SettlementBuilder settlementId(String settlementId) { this.settlementId = settlementId; return this; }
@@ -109,11 +120,13 @@ public class Settlement {
         public SettlementBuilder fees(Long fees) { this.fees = fees; return this; }
         public SettlementBuilder gst(Long gst) { this.gst = gst; return this; }
         public SettlementBuilder refunds(Long refunds) { this.refunds = refunds; return this; }
+        public SettlementBuilder adjustments(Long adjustments) { this.adjustments = adjustments; return this; }
         public SettlementBuilder netAmount(Long netAmount) { this.netAmount = netAmount; return this; }
         public SettlementBuilder status(String status) { this.status = status; return this; }
+        public SettlementBuilder utr(String utr) { this.utr = utr; return this; }
 
         public Settlement build() {
-            return new Settlement(id, settlementId, merchantId, grossAmount, fees, gst, refunds, adjustments, netAmount, currency, status, settlementDate, Instant.now(), Instant.now(), Instant.now());
+            return new Settlement(id, settlementId, merchantId, grossAmount, fees, gst, refunds, adjustments, netAmount, currency, status, settlementDate, Instant.now(), utr, Instant.now(), Instant.now());
         }
     }
 }

@@ -137,17 +137,32 @@ class AuditSecurityAndLedgerFixesIntegrationTest {
     @Test
     void testLedgerCrossMerchantAccessRejected() throws Exception {
         mockMvc.perform(get("/api/v1/ledger"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("UNAUTHORIZED"))
+                .andExpect(jsonPath("$.error.message").exists())
+                .andExpect(jsonPath("$.error.description").exists())
+                .andExpect(jsonPath("$.timestamp").exists());
 
         mockMvc.perform(get("/api/v1/ledger")
                         .param("merchantId", merchantB.getId().toString())
                         .header("Authorization", "Bearer " + jwtMerchantA))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"))
+                .andExpect(jsonPath("$.error.message").value("Cannot access another merchant's ledger"))
+                .andExpect(jsonPath("$.error.description").value("Cannot access another merchant's ledger"))
+                .andExpect(jsonPath("$.timestamp").exists());
 
         mockMvc.perform(get("/api/v1/ledger")
                         .header("Authorization", "Bearer " + jwtMerchantA))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.merchantId").value(merchantA.getId().toString()));
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.merchantId").value(merchantA.getId().toString()))
+                .andExpect(jsonPath("$.merchantId").value(merchantA.getId().toString()))
+                .andExpect(jsonPath("$.netBalance").exists())
+                .andExpect(jsonPath("$.data.netBalance").exists())
+                .andExpect(jsonPath("$.timestamp").exists());
     }
 
     @Test
@@ -157,7 +172,11 @@ class AuditSecurityAndLedgerFixesIntegrationTest {
 
         mockMvc.perform(post("/api/v1/admin/simulations/reset")
                         .header("Authorization", "Bearer " + jwtMerchantA))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("FORBIDDEN"))
+                .andExpect(jsonPath("$.error.message").exists())
+                .andExpect(jsonPath("$.error.description").exists())
+                .andExpect(jsonPath("$.timestamp").exists());
 
         mockMvc.perform(post("/api/v1/reconciliation/run")
                         .header("Authorization", "Bearer " + jwtMerchantA))

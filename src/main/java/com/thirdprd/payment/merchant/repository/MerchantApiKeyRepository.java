@@ -11,5 +11,6 @@ import java.util.UUID;
 @Repository
 public interface MerchantApiKeyRepository extends JpaRepository<MerchantApiKey, UUID> {
     Optional<MerchantApiKey> findByKeyIdAndRevokedAtIsNull(String keyId);
+    Optional<MerchantApiKey> findByKeyId(String keyId);
     List<MerchantApiKey> findByMerchantIdOrderByCreatedAtDesc(UUID merchantId);
 }

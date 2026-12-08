@@ -2,6 +2,7 @@ package com.thirdprd.payment.outbox.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.thirdprd.payment.config.RabbitMQConfig;
+import com.thirdprd.payment.config.metrics.PaymentMetrics;
 import com.thirdprd.payment.outbox.entity.OutboxEvent;
 import com.thirdprd.payment.outbox.repository.OutboxEventRepository;
 import org.slf4j.Logger;
@@ -34,6 +35,8 @@ public class OutboxRelayScheduler {
 
     @Autowired(required = false)
     private TransactionTemplate transactionTemplate;
+    @Autowired(required = false)
+    private PaymentMetrics paymentMetrics;
 
     public OutboxRelayScheduler(
             OutboxEventRepository outboxEventRepository,
@@ -132,8 +135,14 @@ public class OutboxRelayScheduler {
 
             applicationEventPublisher.publishEvent(payload);
             markPublishedInTx(event.getId());
+            if (paymentMetrics != null) {
+                paymentMetrics.recordOutboxEvent("PUBLISHED");
+            }
         } catch (Exception ex) {
             markRetryOrFailedInTx(event.getId(), ex);
+            if (paymentMetrics != null) {
+                paymentMetrics.recordOutboxEvent("RETRY_OR_FAILED");
+            }
         }
     }
 

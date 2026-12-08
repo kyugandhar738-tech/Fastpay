@@ -17,6 +17,7 @@ export interface OrderResponse {
   receipt?: string;
   expiresAt?: string;
   createdAt: string;
+  checkoutToken?: string;
 }
 
 export interface PaymentResponse {
@@ -38,6 +39,7 @@ export interface PaymentResponse {
   expiresAt?: string;
   createdAt?: string;
   updatedAt?: string;
+  checkoutToken?: string;
 }
 
 export interface RefundResponse {
@@ -91,6 +93,33 @@ export function clearAttemptIdempotencyKey(orderId: string, method?: string): vo
   });
 }
 
+function storeOrderCheckoutToken(orderId?: string, token?: string): void {
+  if (typeof window === 'undefined' || !orderId || !token) return;
+  sessionStorage.setItem(`fastpay_chk_ord_${orderId}`, token);
+}
+
+function storePaymentCheckoutToken(paymentId?: string, token?: string): void {
+  if (typeof window === 'undefined' || !paymentId || !token) return;
+  sessionStorage.setItem(`fastpay_chk_pay_${paymentId}`, token);
+}
+
+export function getCheckoutTokenForOrder(orderId?: string): string {
+  if (typeof window === 'undefined' || !orderId) return '';
+  return sessionStorage.getItem(`fastpay_chk_ord_${orderId}`) || '';
+}
+
+export function getCheckoutTokenForPayment(paymentId?: string, orderId?: string): string {
+  if (typeof window === 'undefined') return '';
+  if (paymentId) {
+    const t = sessionStorage.getItem(`fastpay_chk_pay_${paymentId}`);
+    if (t) return t;
+  }
+  if (orderId) {
+    return sessionStorage.getItem(`fastpay_chk_ord_${orderId}`) || '';
+  }
+  return '';
+}
+
 function getAuthHeader(customKey?: string): string {
   if (customKey) return `Bearer ${customKey}`;
   if (typeof window !== 'undefined') {
@@ -109,6 +138,7 @@ export async function createDemoOrder(amountPaise?: number): Promise<OrderRespon
   if (!res.ok || !json?.success || !json.data) {
     throw new Error(json?.error?.message || `Failed to create demo checkout session (HTTP ${res.status})`);
   }
+  storeOrderCheckoutToken(json.data.id, json.data.checkoutToken);
   return json.data;
 }
 
@@ -117,6 +147,7 @@ export async function createOrderFromPaymentLink(shortCode: string): Promise<{
   merchantName: string;
   description: string;
   shortCode: string;
+  checkoutToken?: string;
 }> {
   const res = await fetch(`${BASE_URL}/api/v1/checkout-session/links/${encodeURIComponent(shortCode)}/order`, {
     method: 'POST',
@@ -126,10 +157,12 @@ export async function createOrderFromPaymentLink(shortCode: string): Promise<{
     merchantName: string;
     description: string;
     shortCode: string;
+    checkoutToken?: string;
   }>(res);
   if (!res.ok || !json?.success || !json.data) {
     throw new Error(json?.error?.message || `Payment link is invalid or expired (HTTP ${res.status})`);
   }
+  storeOrderCheckoutToken(json.data.order?.id, json.data.checkoutToken || json.data.order?.checkoutToken);
   return json.data;
 }
 
@@ -146,6 +179,7 @@ export async function createOrder(amountPaise: number, currency: string = 'INR',
   if (!res.ok || !json?.success || !json.data) {
     throw new Error(json?.error?.message || `Failed to create order (HTTP ${res.status})`);
   }
+  storeOrderCheckoutToken(json.data.id, json.data.checkoutToken);
   return json.data;
 }
 
@@ -161,14 +195,22 @@ export async function getOrder(orderId: string, apiKey?: string): Promise<OrderR
   const endpoint = auth
     ? `${BASE_URL}/api/v1/orders/${orderId}`
     : `${BASE_URL}/api/v1/checkout-session/orders/${orderId}`;
+  const headers: Record<string, string> = {};
+  if (auth) {
+    headers['Authorization'] = auth;
+  } else {
+    const chkToken = getCheckoutTokenForOrder(orderId);
+    if (chkToken) headers['X-Checkout-Token'] = chkToken;
+  }
   const res = await fetch(endpoint, {
     method: 'GET',
-    headers: auth ? { 'Authorization': auth } : {},
+    headers,
   });
   const json = await parseJsonSafely<OrderResponse>(res);
   if (!res.ok || !json?.success || !json.data) {
     throw new Error(json?.error?.message || `Failed to fetch order (HTTP ${res.status})`);
   }
+  storeOrderCheckoutToken(json.data.id, json.data.checkoutToken);
   return json.data;
 }
 
@@ -190,6 +232,9 @@ export async function createPayment(
   };
   if (auth) {
     headers['Authorization'] = auth;
+  } else {
+    const chkToken = getCheckoutTokenForOrder(orderId);
+    if (chkToken) headers['X-Checkout-Token'] = chkToken;
   }
   const res = await fetch(endpoint, {
     method: 'POST',
@@ -204,6 +249,7 @@ export async function createPayment(
   if (!res.ok || !json?.success || !json.data) {
     throw new Error(json?.error?.message || `Failed to initiate payment (HTTP ${res.status})`);
   }
+  storePaymentCheckoutToken(json.data.id, json.data.checkoutToken);
   return normalizePayment(json.data);
 }
 
@@ -212,9 +258,16 @@ export async function getPayment(paymentId: string, apiKey?: string): Promise<Pa
   const endpoint = auth
     ? `${BASE_URL}/api/v1/payments/${paymentId}`
     : `${BASE_URL}/api/v1/checkout-session/payments/${paymentId}`;
+  const headers: Record<string, string> = {};
+  if (auth) {
+    headers['Authorization'] = auth;
+  } else {
+    const chkToken = getCheckoutTokenForPayment(paymentId);
+    if (chkToken) headers['X-Checkout-Token'] = chkToken;
+  }
   const res = await fetch(endpoint, {
     method: 'GET',
-    headers: auth ? { 'Authorization': auth } : {},
+    headers,
   });
   const json = await parseJsonSafely<PaymentResponse>(res);
   if (!res.ok || !json?.success || !json.data) {

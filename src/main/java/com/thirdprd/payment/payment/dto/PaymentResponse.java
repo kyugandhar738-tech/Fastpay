@@ -24,6 +24,7 @@ public class PaymentResponse {
     private String qrCodeBase64;
     private Instant createdAt;
     private Instant updatedAt;
+    private String checkoutToken;
 
     public PaymentResponse() {
     }
@@ -295,5 +296,13 @@ public class PaymentResponse {
         public PaymentResponse build() {
             return new PaymentResponse(id, orderId, merchantId, amount, currency, status, provider, providerPaymentId, method, errorCode, errorDescription, upiReferenceId, vpa, intentUri, qrCodeBase64, createdAt, updatedAt);
         }
+    }
+
+    public String getCheckoutToken() {
+        return checkoutToken;
+    }
+
+    public void setCheckoutToken(String checkoutToken) {
+        this.checkoutToken = checkoutToken;
     }
 }

@@ -47,7 +47,7 @@ jobs:
           cd merchant-frontend
           npm ci --legacy-peer-deps
           npx tsc --noEmit
-          npm test
+          npm test -- --watchAll=false
           npm run build
 
       - name: Verify Customer Frontend
@@ -55,7 +55,7 @@ jobs:
           cd customer-frontend
           npm ci --legacy-peer-deps
           npx tsc --noEmit
-          npm test
+          npm test -- --watchAll=false
           npm run build
 
   docker-compose-validate:

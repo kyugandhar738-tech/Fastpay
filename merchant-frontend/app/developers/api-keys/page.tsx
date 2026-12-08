@@ -31,6 +31,7 @@ export default function ApiKeysPage() {
   const [showGenerateModal, setShowGenerateModal] = useState(false);
   const [newKeyEnv, setNewKeyEnv] = useState<'live' | 'test'>('test');
   const [creating, setCreating] = useState(false);
+  const [revokingKeyId, setRevokingKeyId] = useState<string | null>(null);
   const [generatedKeyResult, setGeneratedKeyResult] = useState<{ keyId: string; secret: string } | null>(null);
 
   const fetchKeys = async () => {
@@ -80,6 +81,25 @@ export default function ApiKeysPage() {
       setError(err?.message || 'Unable to generate API key');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleRevokeKey = async (keyId: string) => {
+    setRevokingKeyId(keyId);
+    setError('');
+    try {
+      const res = await merchantFetch(`/api/v1/merchant/api-keys/${encodeURIComponent(keyId)}/revoke`, {
+        method: 'POST',
+      });
+      const json = await parseJsonSafely<any>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error?.message || `Failed to revoke API key (HTTP ${res.status})`);
+      }
+      await fetchKeys();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to revoke API key');
+    } finally {
+      setRevokingKeyId(null);
     }
   };
 
@@ -156,16 +176,17 @@ export default function ApiKeysPage() {
               <th className="py-3 px-4">ENVIRONMENT</th>
               <th className="py-3 px-4">STATUS</th>
               <th className="py-3 px-4">CREATED AT</th>
+              <th className="py-3 px-4 text-right">ACTION</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100 font-medium text-gray-700">
             {loading ? (
               <tr>
-                <td colSpan={4} className="py-8 text-center text-gray-400 text-xs">Loading API keys...</td>
+                <td colSpan={5} className="py-8 text-center text-gray-400 text-xs">Loading API keys...</td>
               </tr>
             ) : filteredKeys.length === 0 ? (
               <tr>
-                <td colSpan={4} className="py-8 text-center text-gray-400 text-xs">
+                <td colSpan={5} className="py-8 text-center text-gray-400 text-xs">
                   No {activeTab} API keys generated yet. Click "Generate New Key" to create one.
                 </td>
               </tr>
@@ -196,6 +217,19 @@ export default function ApiKeysPage() {
                   </td>
                   <td className="py-3.5 px-4 text-gray-500 text-[11px]">
                     {k.createdAt ? new Date(k.createdAt).toLocaleString('en-IN') : '—'}
+                  </td>
+                  <td className="py-3.5 px-4 text-right">
+                    {!k.revokedAt ? (
+                      <button
+                        onClick={() => handleRevokeKey(k.keyId)}
+                        disabled={revokingKeyId === k.keyId}
+                        className="px-2.5 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg disabled:opacity-50"
+                      >
+                        {revokingKeyId === k.keyId ? 'Revoking...' : 'Revoke'}
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-gray-400">Revoked</span>
+                    )}
                   </td>
                 </tr>
               ))

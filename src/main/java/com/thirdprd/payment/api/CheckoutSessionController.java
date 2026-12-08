@@ -2,8 +2,10 @@ package com.thirdprd.payment.api;
 
 import com.thirdprd.payment.common.dto.ApiResponse;
 import com.thirdprd.payment.common.enums.ErrorCode;
+import com.thirdprd.payment.common.enums.OrderStatus;
 import com.thirdprd.payment.common.exception.BusinessException;
 import com.thirdprd.payment.common.exception.ResourceNotFoundException;
+import com.thirdprd.payment.common.exception.UnauthorizedException;
 import com.thirdprd.payment.merchant.entity.Merchant;
 import com.thirdprd.payment.merchant.repository.MerchantRepository;
 import com.thirdprd.payment.order.dto.CreateOrderRequest;
@@ -19,8 +21,11 @@ import com.thirdprd.payment.payment.service.PaymentService;
 import com.thirdprd.payment.paymentlink.entity.PaymentLink;
 import com.thirdprd.payment.paymentlink.repository.PaymentLinkRepository;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.Instant;
@@ -40,6 +45,9 @@ public class CheckoutSessionController {
     private final PaymentService paymentService;
     private final PaymentLinkRepository paymentLinkRepository;
     private final MerchantRepository merchantRepository;
+
+    @Autowired(required = false)
+    private CheckoutTokenService checkoutTokenService;
 
     public CheckoutSessionController(OrderRepository orderRepository,
                                      OrderService orderService,
@@ -68,19 +76,37 @@ public class CheckoutSessionController {
                 .receipt(receipt)
                 .build();
 
-        OrderResponse created = orderService.createOrder(merchantId, request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(sanitizeOrder(created)));
+        OrderResponse created = sanitizeOrder(orderService.createOrder(merchantId, request));
+        if (checkoutTokenService != null) {
+            created.setCheckoutToken(checkoutTokenService.issueToken(created.getId(), null));
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(created));
     }
 
     @PostMapping("/links/{shortCode}/order")
+    @Transactional
     public ResponseEntity<ApiResponse<Map<String, Object>>> createOrderFromPaymentLink(@PathVariable String shortCode) {
-        PaymentLink link = paymentLinkRepository.findByShortCode(shortCode)
+        PaymentLink link = paymentLinkRepository.findByShortCodeForUpdate(shortCode)
                 .orElseThrow(() -> new ResourceNotFoundException("PaymentLink", shortCode));
 
         if (!"ACTIVE".equalsIgnoreCase(link.getStatus())
                 || (link.getExpiresAt() != null && link.getExpiresAt().isBefore(Instant.now()))) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Payment link has expired or is inactive");
         }
+        if (link.getUsedCount() >= link.getMaxUses()) {
+            link.setStatus("USED");
+            link.setUpdatedAt(Instant.now());
+            paymentLinkRepository.save(link);
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Payment link has already been redeemed");
+        }
+
+        int nextUsedCount = link.getUsedCount() + 1;
+        link.setUsedCount(nextUsedCount);
+        if (nextUsedCount >= link.getMaxUses()) {
+            link.setStatus("USED");
+        }
+        link.setUpdatedAt(Instant.now());
+        paymentLinkRepository.save(link);
 
         String merchantName = merchantRepository.findById(link.getMerchantId())
                 .map(Merchant::getName)
@@ -89,48 +115,101 @@ public class CheckoutSessionController {
         CreateOrderRequest request = CreateOrderRequest.builder()
                 .amount(link.getAmount())
                 .currency(link.getCurrency() != null ? link.getCurrency() : "INR")
-                .receipt("PLINK_" + link.getShortCode())
+                .receipt("PLINK_" + link.getShortCode() + "_" + nextUsedCount)
                 .build();
 
         OrderResponse order = sanitizeOrder(orderService.createOrder(link.getMerchantId(), request));
+        String token = checkoutTokenService != null ? checkoutTokenService.issueToken(order.getId(), null) : null;
+        order.setCheckoutToken(token);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("order", order);
         payload.put("merchantName", merchantName);
         payload.put("description", link.getDescription() != null ? link.getDescription() : "");
         payload.put("shortCode", link.getShortCode());
+        if (token != null) {
+            payload.put("checkoutToken", token);
+        }
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(payload));
     }
 
     @GetMapping("/orders/{orderId}")
-    public ResponseEntity<ApiResponse<OrderResponse>> getPublicOrder(@PathVariable UUID orderId) {
+    public ResponseEntity<ApiResponse<OrderResponse>> getPublicOrder(
+            Authentication authentication,
+            @RequestHeader(value = "X-Checkout-Token", required = false) String checkoutToken,
+            @PathVariable UUID orderId) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order", orderId));
+
+        verifyOrderAuthorization(authentication, checkoutToken, order);
+
+        if (order.getExpiresAt() != null && order.getExpiresAt().isBefore(Instant.now())
+                && order.getStatus() != OrderStatus.PAID && order.getStatus() != OrderStatus.EXPIRED) {
+            order.setStatus(OrderStatus.EXPIRED);
+            order = orderRepository.save(order);
+        }
         return ResponseEntity.ok(ApiResponse.success(sanitizeOrder(orderService.mapToResponse(order))));
     }
 
     @PostMapping("/payments")
     public ResponseEntity<ApiResponse<PaymentResponse>> createPublicPayment(
+            Authentication authentication,
+            @RequestHeader(value = "X-Checkout-Token", required = false) String checkoutToken,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody CreatePaymentRequest request) {
         Order order = orderRepository.findById(request.getOrderId())
                 .orElseThrow(() -> new ResourceNotFoundException("Order", request.getOrderId()));
 
+        verifyOrderAuthorization(authentication, checkoutToken, order);
+
         String effectiveKey = (idempotencyKey != null && !idempotencyKey.isBlank())
                 ? idempotencyKey
                 : "chk_" + order.getId() + "_" + request.getMethod();
 
-        PaymentResponse created = paymentService.createPayment(order.getMerchantId(), effectiveKey, request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(sanitizePayment(created)));
+        PaymentResponse created = sanitizePayment(paymentService.createPayment(order.getMerchantId(), effectiveKey, request));
+        if (checkoutTokenService != null && created.getId() != null) {
+            created.setCheckoutToken(checkoutTokenService.issueToken(order.getId(), created.getId()));
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(created));
     }
 
     @GetMapping("/payments/{paymentId}")
-    public ResponseEntity<ApiResponse<PaymentResponse>> getPublicPayment(@PathVariable UUID paymentId) {
+    public ResponseEntity<ApiResponse<PaymentResponse>> getPublicPayment(
+            Authentication authentication,
+            @RequestHeader(value = "X-Checkout-Token", required = false) String checkoutToken,
+            @PathVariable UUID paymentId) {
         Payment payment = paymentRepository.findById(paymentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment", paymentId));
-        PaymentResponse resp = paymentService.getPayment(payment.getMerchantId(), paymentId);
-        return ResponseEntity.ok(ApiResponse.success(sanitizePayment(resp)));
+
+        verifyPaymentAuthorization(authentication, checkoutToken, payment);
+
+        PaymentResponse resp = sanitizePayment(paymentService.getPayment(payment.getMerchantId(), paymentId));
+        return ResponseEntity.ok(ApiResponse.success(resp));
+    }
+
+    private void verifyOrderAuthorization(Authentication authentication, String checkoutToken, Order order) {
+        if (authentication != null && authentication.getPrincipal() instanceof UUID authMerchantId) {
+            if (!authMerchantId.equals(order.getMerchantId())) {
+                throw new UnauthorizedException("Merchant is not authorized for order " + order.getId());
+            }
+            return;
+        }
+        if (checkoutTokenService != null) {
+            checkoutTokenService.verifyOrderAccess(checkoutToken, order.getId());
+        }
+    }
+
+    private void verifyPaymentAuthorization(Authentication authentication, String checkoutToken, Payment payment) {
+        if (authentication != null && authentication.getPrincipal() instanceof UUID authMerchantId) {
+            if (!authMerchantId.equals(payment.getMerchantId())) {
+                throw new UnauthorizedException("Merchant is not authorized for payment " + payment.getId());
+            }
+            return;
+        }
+        if (checkoutTokenService != null) {
+            checkoutTokenService.verifyPaymentAccess(checkoutToken, payment.getId(), payment.getOrderId());
+        }
     }
 
     private UUID resolveDemoMerchantId() {

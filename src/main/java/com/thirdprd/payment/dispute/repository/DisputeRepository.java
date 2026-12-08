@@ -8,5 +8,8 @@ import java.util.UUID;
 
 public interface DisputeRepository extends JpaRepository<Dispute, UUID> {
     List<Dispute> findByMerchantId(UUID merchantId);
+    List<Dispute> findByMerchantIdOrderByCreatedAtDesc(UUID merchantId);
+    List<Dispute> findByPaymentId(UUID paymentId);
     Optional<Dispute> findByMerchantIdAndDisputeId(UUID merchantId, String disputeId);
+    Optional<Dispute> findByDisputeId(String disputeId);
 }

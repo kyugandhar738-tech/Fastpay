@@ -36,6 +36,16 @@ public class PaymentLink {
     @Column(name = "expires_at")
     private Instant expiresAt;
 
+    @Column(name = "max_uses", nullable = false)
+    private int maxUses = 1;
+
+    @Column(name = "used_count", nullable = false)
+    private int usedCount = 0;
+
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version = 0L;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -45,6 +55,10 @@ public class PaymentLink {
     public PaymentLink() {}
 
     public PaymentLink(UUID id, String paymentLinkId, UUID merchantId, Long amount, String currency, String description, String status, String shortCode, Instant expiresAt, Instant createdAt, Instant updatedAt) {
+        this(id, paymentLinkId, merchantId, amount, currency, description, status, shortCode, expiresAt, 1, 0, createdAt, updatedAt);
+    }
+
+    public PaymentLink(UUID id, String paymentLinkId, UUID merchantId, Long amount, String currency, String description, String status, String shortCode, Instant expiresAt, int maxUses, int usedCount, Instant createdAt, Instant updatedAt) {
         this.id = id;
         this.paymentLinkId = paymentLinkId;
         this.merchantId = merchantId;
@@ -54,6 +68,8 @@ public class PaymentLink {
         this.status = status != null ? status : "ACTIVE";
         this.shortCode = shortCode;
         this.expiresAt = expiresAt;
+        this.maxUses = maxUses > 0 ? maxUses : 1;
+        this.usedCount = Math.max(0, usedCount);
         this.createdAt = createdAt != null ? createdAt : Instant.now();
         this.updatedAt = updatedAt != null ? updatedAt : Instant.now();
     }
@@ -85,6 +101,15 @@ public class PaymentLink {
     public Instant getExpiresAt() { return expiresAt; }
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
 
+    public int getMaxUses() { return maxUses; }
+    public void setMaxUses(int maxUses) { this.maxUses = maxUses; }
+
+    public int getUsedCount() { return usedCount; }
+    public void setUsedCount(int usedCount) { this.usedCount = usedCount; }
+
+    public Long getVersion() { return version; }
+    public void setVersion(Long version) { this.version = version; }
+
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 
@@ -103,6 +128,8 @@ public class PaymentLink {
         private String status = "ACTIVE";
         private String shortCode;
         private Instant expiresAt;
+        private int maxUses = 1;
+        private int usedCount = 0;
 
         public PaymentLinkBuilder id(UUID id) { this.id = id; return this; }
         public PaymentLinkBuilder paymentLinkId(String paymentLinkId) { this.paymentLinkId = paymentLinkId; return this; }
@@ -113,9 +140,11 @@ public class PaymentLink {
         public PaymentLinkBuilder status(String status) { this.status = status; return this; }
         public PaymentLinkBuilder shortCode(String shortCode) { this.shortCode = shortCode; return this; }
         public PaymentLinkBuilder expiresAt(Instant expiresAt) { this.expiresAt = expiresAt; return this; }
+        public PaymentLinkBuilder maxUses(int maxUses) { this.maxUses = maxUses; return this; }
+        public PaymentLinkBuilder usedCount(int usedCount) { this.usedCount = usedCount; return this; }
 
         public PaymentLink build() {
-            return new PaymentLink(id, paymentLinkId, merchantId, amount, currency, description, status, shortCode, expiresAt, Instant.now(), Instant.now());
+            return new PaymentLink(id, paymentLinkId, merchantId, amount, currency, description, status, shortCode, expiresAt, maxUses, usedCount, Instant.now(), Instant.now());
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.thirdprd.payment.ledger.controller;
 
+import com.thirdprd.payment.common.dto.ApiResponse;
+import com.thirdprd.payment.ledger.dto.LedgerResponse;
 import com.thirdprd.payment.ledger.entity.LedgerEntry;
 import com.thirdprd.payment.ledger.service.LedgerService;
 import org.springframework.http.HttpStatus;
@@ -8,7 +10,6 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -22,28 +23,22 @@ public class LedgerController {
     }
 
     @GetMapping
-    public ResponseEntity<?> getLedger(
+    public ResponseEntity<ApiResponse<?>> getLedger(
             Authentication authentication,
             @RequestParam(required = false) UUID merchantId) {
         if (authentication == null || !(authentication.getPrincipal() instanceof UUID authenticatedMerchantId)) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(Map.of("success", false, "error", "UNAUTHORIZED"));
+                    .body(ApiResponse.error("UNAUTHORIZED", "Authentication required"));
         }
 
         if (merchantId != null && !merchantId.equals(authenticatedMerchantId)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("success", false, "error", "FORBIDDEN", "message", "Cannot access another merchant's ledger"));
+                    .body(ApiResponse.error("FORBIDDEN", "Cannot access another merchant's ledger"));
         }
 
         List<LedgerEntry> entries = ledgerService.getLedgerEntries(authenticatedMerchantId);
         Long balance = ledgerService.getMerchantBalance(authenticatedMerchantId);
 
-        return ResponseEntity.ok(Map.of(
-                "success", true,
-                "merchantId", authenticatedMerchantId,
-                "netBalance", balance,
-                "count", entries.size(),
-                "entries", entries
-        ));
+        return ResponseEntity.ok(new LedgerResponse(authenticatedMerchantId, balance, entries));
     }
 }

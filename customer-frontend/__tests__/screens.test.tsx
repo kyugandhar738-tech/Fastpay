@@ -21,12 +21,39 @@ jest.mock('next/navigation', () => ({
 }));
 
 describe('FastPay Customer Frontend — Screen Component Tests', () => {
-  test('Method Selection screen renders amount and UPI as recommended option', async () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.clearAllMocks();
+  });
+
+  test('Method Selection screen renders amount and UPI as recommended option when order loads', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        success: true,
+        data: { id: 'ord_test_123', amount: 700000, currency: 'INR', status: 'CREATED', checkoutToken: 'tok_test_123' },
+      }),
+      json: async () => ({
+        success: true,
+        data: { id: 'ord_test_123', amount: 700000, currency: 'INR', status: 'CREATED', checkoutToken: 'tok_test_123' },
+      }),
+    } as any);
+
     render(<MethodSelectionPage />);
     expect(await screen.findByText('Acme Store')).toBeInTheDocument();
     expect(screen.getByText('UPI')).toBeInTheDocument();
     expect(screen.getByText('Card')).toBeInTheDocument();
     expect(screen.getByText('Netbanking')).toBeInTheDocument();
+  });
+
+  test('Method Selection screen shows honest Checkout Unavailable state on network failure', async () => {
+    global.fetch = jest.fn().mockRejectedValue(new Error('Backend offline'));
+    render(<MethodSelectionPage />);
+    expect(await screen.findByText('Checkout Unavailable')).toBeInTheDocument();
+    expect(screen.getByText('Retry')).toBeInTheDocument();
   });
 
 

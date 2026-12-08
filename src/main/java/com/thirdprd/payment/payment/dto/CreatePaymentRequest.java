@@ -1,8 +1,12 @@
 package com.thirdprd.payment.payment.dto;
 
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -20,21 +24,37 @@ public class CreatePaymentRequest {
 
     private String currency;
 
+    private Long amount;
+
+    private String bank;
+
+    private Boolean confirm;
+
     private Map<String, Object> notes;
+
+    @JsonIgnore
+    private final Map<String, Object> unknownProperties = new LinkedHashMap<>();
 
     public CreatePaymentRequest() {
     }
 
     public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, Map<String, Object> notes) {
-        this(orderId, method, vpa, upiFlow, null, notes);
+        this(orderId, method, vpa, upiFlow, null, null, null, null, notes);
     }
 
     public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, String currency, Map<String, Object> notes) {
+        this(orderId, method, vpa, upiFlow, currency, null, null, null, notes);
+    }
+
+    public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, String currency, Long amount, String bank, Boolean confirm, Map<String, Object> notes) {
         this.orderId = orderId;
         this.method = method;
         this.vpa = vpa;
         this.upiFlow = upiFlow;
         this.currency = currency;
+        this.amount = amount;
+        this.bank = bank;
+        this.confirm = confirm;
         this.notes = notes;
     }
 
@@ -78,12 +98,54 @@ public class CreatePaymentRequest {
         this.currency = currency;
     }
 
+    public Long getAmount() {
+        return amount;
+    }
+
+    public void setAmount(Long amount) {
+        this.amount = amount;
+    }
+
+    public String getBank() {
+        return bank;
+    }
+
+    public void setBank(String bank) {
+        this.bank = bank;
+    }
+
+    public Boolean getConfirm() {
+        return confirm;
+    }
+
+    public void setConfirm(Boolean confirm) {
+        this.confirm = confirm;
+    }
+
     public Map<String, Object> getNotes() {
         return notes;
     }
 
     public void setNotes(Map<String, Object> notes) {
         this.notes = notes;
+    }
+
+    @JsonAnySetter
+    public void captureUnknownProperty(String key, Object value) {
+        if (key != null) {
+            unknownProperties.put(key, value);
+        }
+    }
+
+    @JsonIgnore
+    public Map<String, Object> getUnknownProperties() {
+        return unknownProperties;
+    }
+
+    @JsonIgnore
+    @AssertTrue(message = "Unknown or unsupported JSON fields are not permitted")
+    public boolean isValidRequestSchema() {
+        return unknownProperties.isEmpty();
     }
 
     public static Builder builder() {
@@ -96,6 +158,9 @@ public class CreatePaymentRequest {
         private String vpa;
         private String upiFlow;
         private String currency;
+        private Long amount;
+        private String bank;
+        private Boolean confirm;
         private Map<String, Object> notes;
 
         public Builder orderId(UUID orderId) {
@@ -123,13 +188,28 @@ public class CreatePaymentRequest {
             return this;
         }
 
+        public Builder amount(Long amount) {
+            this.amount = amount;
+            return this;
+        }
+
+        public Builder bank(String bank) {
+            this.bank = bank;
+            return this;
+        }
+
+        public Builder confirm(Boolean confirm) {
+            this.confirm = confirm;
+            return this;
+        }
+
         public Builder notes(Map<String, Object> notes) {
             this.notes = notes;
             return this;
         }
 
         public CreatePaymentRequest build() {
-            return new CreatePaymentRequest(orderId, method, vpa, upiFlow, currency, notes);
+            return new CreatePaymentRequest(orderId, method, vpa, upiFlow, currency, amount, bank, confirm, notes);
         }
     }
 }

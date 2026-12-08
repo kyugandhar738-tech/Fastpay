@@ -7,23 +7,28 @@ import { merchantFetch } from '../../lib/api';
 export default function DisputesPage() {
   const [disputes, setDisputes] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [selectedDispute, setSelectedDispute] = useState<any | null>(null);
   const [evidenceText, setEvidenceText] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    async function fetchDisputes() {
-      try {
-        const res = await merchantFetch('/api/v1/merchant/disputes');
-        const data = await res.json();
-        if (data.data) {
-          setDisputes(data.data);
-        }
-      } catch (err) {
-      } finally {
-        setLoading(false);
+  const fetchDisputes = async () => {
+    setError('');
+    try {
+      const res = await merchantFetch('/api/v1/merchant/disputes');
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error?.message || `Failed to load disputes (HTTP ${res.status})`);
       }
+      setDisputes(data.data || []);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load merchant disputes');
+    } finally {
+      setLoading(false);
     }
+  };
+
+  useEffect(() => {
     fetchDisputes();
   }, []);
 
@@ -31,20 +36,23 @@ export default function DisputesPage() {
     e.preventDefault();
     if (!selectedDispute) return;
     setSubmitting(true);
+    setError('');
 
     try {
       const res = await merchantFetch(`/api/v1/merchant/disputes/${selectedDispute.id}/respond`, {
         method: 'POST',
         body: JSON.stringify({ evidenceText })
       });
-      if (!res.ok) {
-        alert('Failed to submit dispute evidence.');
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setError(json?.error?.message || 'Failed to submit dispute evidence.');
         return;
       }
-      alert('✓ Evidence submitted successfully for dispute ' + selectedDispute.id);
       setSelectedDispute(null);
-    } catch (err) {
-      alert('Network error submitting dispute evidence.');
+      setEvidenceText('');
+      await fetchDisputes();
+    } catch (err: any) {
+      setError(err?.message || 'Network error submitting dispute evidence.');
     } finally {
       setSubmitting(false);
     }
@@ -66,6 +74,12 @@ export default function DisputesPage() {
       </div>
 
       {/* TABLE */}
+      {error && (
+        <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-medium flex items-center space-x-2">
+          <XCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
       <div className="bg-white border border-gray-200 rounded-xl shadow-2xs overflow-hidden p-5">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">

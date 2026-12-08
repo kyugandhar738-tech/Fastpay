@@ -18,6 +18,7 @@ public class OrderResponse {
     private Map<String, Object> notes;
     private Instant expiresAt;
     private Instant createdAt;
+    private String checkoutToken;
 
     public OrderResponse() {
     }
@@ -117,6 +118,14 @@ public class OrderResponse {
 
     public void setCreatedAt(Instant createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public String getCheckoutToken() {
+        return checkoutToken;
+    }
+
+    public void setCheckoutToken(String checkoutToken) {
+        this.checkoutToken = checkoutToken;
     }
 
     public static Builder builder() {

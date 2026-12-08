@@ -229,7 +229,8 @@ public class FastPayCompleteMerchantLifecycleE2ETest {
         assertEquals(7, persistedMethods.size(), "All 7 required payment methods must be persisted");
 
         // 2. Query netbanking catalog and verify 20 Indian banks
-        var banksResponse = merchantPlatformController.getNetbankingBanks();
+        String banksToken = jwtService.generateToken(merchantId, "merchant_e2e_001@fastpay.io", "OWNER");
+        var banksResponse = merchantPlatformController.getNetbankingBanks("Bearer " + banksToken);
         assertNotNull(banksResponse);
         assertEquals(HttpStatus.OK, banksResponse.getStatusCode());
         assertNotNull(banksResponse.getBody());
@@ -965,8 +966,11 @@ public class FastPayCompleteMerchantLifecycleE2ETest {
         assertNotNull(successRes.getBody());
         assertTrue(successRes.getBody().size() >= 8, "Filtered status query should return remaining SUCCESS payments");
 
-        // 2. Query Settlements API
+        // 2. Process real Settlement from unsettled ledger & query Settlements API
         String token = jwtService.generateToken(merchantId, "merchant_e2e_001@fastpay.io", "OWNER");
+        var createSetRes = merchantPlatformController.createSettlementPayout("Bearer " + token);
+        assertEquals(HttpStatus.CREATED, createSetRes.getStatusCode());
+
         var setRes = merchantPlatformController.getSettlements("Bearer " + token);
         assertNotNull(setRes);
         assertEquals(HttpStatus.OK, setRes.getStatusCode());
@@ -975,7 +979,7 @@ public class FastPayCompleteMerchantLifecycleE2ETest {
         assertFalse(setRes.getBody().getData().isEmpty());
 
         // 3. Query Payment Methods & Banks API
-        var banksRes = merchantPlatformController.getNetbankingBanks();
+        var banksRes = merchantPlatformController.getNetbankingBanks("Bearer " + token);
         assertEquals(HttpStatus.OK, banksRes.getStatusCode());
         assertEquals(20, banksRes.getBody().getData().size());
 
