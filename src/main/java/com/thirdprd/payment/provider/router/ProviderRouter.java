@@ -32,6 +32,18 @@ import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.retry.RetryRegistry;
 
+/**
+ * Fallback payment provider router with programmatic Resilience4j {@link CircuitBreaker}
+ * and {@link Retry} protection.
+ *
+ * <p>Architectural note on Resilience4j registries: {@code ProviderRouter} maintains its own
+ * execution {@link CircuitBreakerRegistry}, intentionally separate from {@link ProviderHealthEngine}'s
+ * telemetry registry. Sharing the same {@code CircuitBreaker} instances would double-count every
+ * provider call because {@code executeSupplier(...)} already records metrics while
+ * {@link #recordHealthTelemetry} also forwards outcomes to {@code ProviderHealthEngine}. Moreover,
+ * {@code PaymentOrchestrator} uses programmatic handling rather than declarative {@code @CircuitBreaker}
+ * annotations so timeout/UNKNOWN payments are inquired before failing over cleanly.
+ */
 @Component
 @Primary
 public class ProviderRouter implements PaymentProvider {
@@ -54,6 +66,8 @@ public class ProviderRouter implements PaymentProvider {
 
     private com.thirdprd.payment.provider.CashfreeProvider cashfreeProvider;
 
+    private final CircuitBreakerRegistry circuitBreakerRegistry;
+    private final RetryRegistry retryRegistry;
     private final Map<String, CircuitBreaker> circuitBreakers = new HashMap<>();
     private final Map<String, Retry> retries = new HashMap<>();
     private final List<ProviderFailoverEvent> recordedFailoverEvents = new CopyOnWriteArrayList<>();
@@ -78,43 +92,36 @@ public class ProviderRouter implements PaymentProvider {
                 .slidingWindowSize(4)
                 .minimumNumberOfCalls(2)
                 .waitDurationInOpenState(Duration.ofSeconds(2))
+                .permittedNumberOfCallsInHalfOpenState(2)
+                .automaticTransitionFromOpenToHalfOpenEnabled(true)
                 .build();
 
-        CircuitBreakerRegistry registry = CircuitBreakerRegistry.of(config);
-        circuitBreakers.put(mockPrimaryProvider.getProviderName(), registry.circuitBreaker(mockPrimaryProvider.getProviderName()));
-        circuitBreakers.put(mockSecondaryProvider.getProviderName(), registry.circuitBreaker(mockSecondaryProvider.getProviderName()));
-        circuitBreakers.put(razorpayProvider.getProviderName(), registry.circuitBreaker(razorpayProvider.getProviderName()));
-        circuitBreakers.put(upiPaymentProvider.getProviderName(), registry.circuitBreaker(upiPaymentProvider.getProviderName()));
+        this.circuitBreakerRegistry = CircuitBreakerRegistry.of(config);
+        circuitBreakers.put(mockPrimaryProvider.getProviderName(), this.circuitBreakerRegistry.circuitBreaker(mockPrimaryProvider.getProviderName()));
+        circuitBreakers.put(mockSecondaryProvider.getProviderName(), this.circuitBreakerRegistry.circuitBreaker(mockSecondaryProvider.getProviderName()));
+        circuitBreakers.put(razorpayProvider.getProviderName(), this.circuitBreakerRegistry.circuitBreaker(razorpayProvider.getProviderName()));
+        circuitBreakers.put(upiPaymentProvider.getProviderName(), this.circuitBreakerRegistry.circuitBreaker(upiPaymentProvider.getProviderName()));
 
         RetryConfig retryConfig = RetryConfig.custom()
                 .maxAttempts(2)
                 .waitDuration(Duration.ofMillis(200))
                 .ignoreExceptions(BusinessException.class)
                 .build();
-        RetryRegistry retryRegistry = RetryRegistry.of(retryConfig);
-        retries.put(mockPrimaryProvider.getProviderName(), retryRegistry.retry(mockPrimaryProvider.getProviderName()));
-        retries.put(mockSecondaryProvider.getProviderName(), retryRegistry.retry(mockSecondaryProvider.getProviderName()));
-        retries.put(razorpayProvider.getProviderName(), retryRegistry.retry(razorpayProvider.getProviderName()));
-        retries.put(upiPaymentProvider.getProviderName(), retryRegistry.retry(upiPaymentProvider.getProviderName()));
+        this.retryRegistry = RetryRegistry.of(retryConfig);
+        retries.put(mockPrimaryProvider.getProviderName(), this.retryRegistry.retry(mockPrimaryProvider.getProviderName()));
+        retries.put(mockSecondaryProvider.getProviderName(), this.retryRegistry.retry(mockSecondaryProvider.getProviderName()));
+        retries.put(razorpayProvider.getProviderName(), this.retryRegistry.retry(razorpayProvider.getProviderName()));
+        retries.put(upiPaymentProvider.getProviderName(), this.retryRegistry.retry(upiPaymentProvider.getProviderName()));
     }
 
     @Autowired(required = false)
     public void setCashfreeProvider(com.thirdprd.payment.provider.CashfreeProvider cashfreeProvider) {
         this.cashfreeProvider = cashfreeProvider;
         if (cashfreeProvider != null) {
-            CircuitBreakerConfig cbCfg = CircuitBreakerConfig.custom()
-                    .failureRateThreshold(50.0f)
-                    .slidingWindowSize(4)
-                    .minimumNumberOfCalls(2)
-                    .waitDurationInOpenState(Duration.ofSeconds(2))
-                    .build();
-            circuitBreakers.putIfAbsent(cashfreeProvider.getProviderName(), CircuitBreakerRegistry.of(cbCfg).circuitBreaker(cashfreeProvider.getProviderName()));
-            RetryConfig rCfg = RetryConfig.custom()
-                    .maxAttempts(2)
-                    .waitDuration(Duration.ofMillis(200))
-                    .ignoreExceptions(BusinessException.class)
-                    .build();
-            retries.putIfAbsent(cashfreeProvider.getProviderName(), RetryRegistry.of(rCfg).retry(cashfreeProvider.getProviderName()));
+            circuitBreakers.putIfAbsent(cashfreeProvider.getProviderName(),
+                    circuitBreakerRegistry.circuitBreaker(cashfreeProvider.getProviderName()));
+            retries.putIfAbsent(cashfreeProvider.getProviderName(),
+                    retryRegistry.retry(cashfreeProvider.getProviderName()));
         }
     }
 

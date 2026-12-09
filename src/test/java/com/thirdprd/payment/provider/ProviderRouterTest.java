@@ -6,6 +6,7 @@ import com.thirdprd.payment.provider.dto.ProviderResponse;
 import com.thirdprd.payment.provider.entity.ProviderHealth;
 import com.thirdprd.payment.provider.entity.ProviderHealth.HealthStatus;
 import com.thirdprd.payment.provider.event.ProviderFailoverEvent;
+import com.thirdprd.payment.provider.health.ProviderHealthEngine;
 import com.thirdprd.payment.provider.repository.ProviderHealthRepository;
 import com.thirdprd.payment.provider.router.ProviderRouter;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
@@ -17,6 +18,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -108,5 +110,79 @@ class ProviderRouterTest {
 
         List<ProviderFailoverEvent> failovers = spyRouter.getRecordedFailoverEvents();
         assertTrue(failovers.size() >= 2);
+    }
+
+    @Test
+    void testCircuitBreakerTransitionsClosedOpenHalfOpenAndClosedAcrossFailuresAndRecovery() throws Exception {
+        AtomicBoolean failPrimary = new AtomicBoolean(true);
+        MockPaymentProvider togglePrimary = new MockPaymentProvider() {
+            @Override
+            public ProviderResponse createPayment(PaymentRequest request) {
+                if (failPrimary.get()) {
+                    throw new RuntimeException("Simulated upstream 503");
+                }
+                return super.createPayment(request);
+            }
+        };
+
+        RazorpayConfig razorpayConfig = Mockito.mock(RazorpayConfig.class);
+        when(razorpayConfig.getPaymentProvider()).thenReturn("mock");
+        RazorpayProvider razorpayProvider = new RazorpayProvider(razorpayConfig);
+        UpiPaymentProvider upiPaymentProvider = new UpiPaymentProvider(0, "merchant@fastpay", "FastPay Store");
+
+        ProviderRouter lifecycleRouter = new ProviderRouter(
+                togglePrimary, secondaryProvider, razorpayProvider, upiPaymentProvider,
+                razorpayConfig, healthRepository, eventPublisher);
+
+        CircuitBreaker cb = lifecycleRouter.getCircuitBreaker(togglePrimary.getProviderName());
+        assertEquals(CircuitBreaker.State.CLOSED, cb.getState());
+
+        PaymentRequest req = PaymentRequest.builder()
+                .paymentId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .merchantId(UUID.randomUUID())
+                .amount(15000L)
+                .currency("INR")
+                .method("CARD")
+                .build();
+
+        // 2 primary failures trip the circuit (minimumNumberOfCalls=2, failureRateThreshold=50%)
+        assertEquals(MockPaymentProviderB.MOCK_PROVIDER_B_NAME, lifecycleRouter.createPayment(req).getProviderName());
+        assertEquals(MockPaymentProviderB.MOCK_PROVIDER_B_NAME, lifecycleRouter.createPayment(req).getProviderName());
+        assertEquals(CircuitBreaker.State.OPEN, cb.getState());
+        assertFalse(lifecycleRouter.isProviderAvailable(togglePrimary.getProviderName()));
+
+        // Wait past waitDurationInOpenState (2s) with automatic transition enabled -> HALF_OPEN
+        Thread.sleep(2200L);
+        assertEquals(CircuitBreaker.State.HALF_OPEN, cb.getState());
+        assertTrue(lifecycleRouter.isProviderAvailable(togglePrimary.getProviderName()));
+
+        // Primary recovers -> 2 permitted calls in HALF_OPEN succeed -> transitions back to CLOSED
+        failPrimary.set(false);
+        assertEquals(MockPaymentProvider.MOCK_PROVIDER_NAME, lifecycleRouter.createPayment(req).getProviderName());
+        assertEquals(CircuitBreaker.State.HALF_OPEN, cb.getState());
+        assertEquals(MockPaymentProvider.MOCK_PROVIDER_NAME, lifecycleRouter.createPayment(req).getProviderName());
+        assertEquals(CircuitBreaker.State.CLOSED, cb.getState());
+    }
+
+    @Test
+    void testProviderHealthEngineTransitionsClosedOpenHalfOpenAndClosedWithOutcomeMetrics() {
+        ProviderHealthEngine engine = new ProviderHealthEngine(healthRepository);
+        CircuitBreaker cb = engine.getOrCreateCircuitBreaker("PSP_A");
+        assertEquals(CircuitBreaker.State.CLOSED, cb.getState());
+
+        engine.recordOutcome("PSP_A", 1200, false, true);
+        engine.recordOutcome("PSP_A", 1400, false, false);
+        assertEquals(CircuitBreaker.State.OPEN, cb.getState());
+        assertEquals("OPEN", engine.getTelemetry("PSP_A").getCircuitBreakerState());
+
+        engine.transitionCircuitBreakerToHalfOpen("PSP_A");
+        assertEquals(CircuitBreaker.State.HALF_OPEN, cb.getState());
+        assertEquals("HALF_OPEN", engine.getTelemetry("PSP_A").getCircuitBreakerState());
+
+        engine.recordOutcome("PSP_A", 95, true, false);
+        engine.recordOutcome("PSP_A", 85, true, false);
+        assertEquals(CircuitBreaker.State.CLOSED, cb.getState());
+        assertEquals("CLOSED", engine.getTelemetry("PSP_A").getCircuitBreakerState());
     }
 }

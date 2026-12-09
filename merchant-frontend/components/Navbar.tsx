@@ -1,11 +1,32 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Search, Bell, HelpCircle, User } from 'lucide-react';
+import { Search, Bell, HelpCircle, LogOut } from 'lucide-react';
+import { getMerchantProfile, logoutMerchantApi } from '../lib/api';
+import { getMerchantKey, logoutMerchant } from '../lib/auth';
 
 export const Navbar: React.FC = () => {
   const [isTestMode, setIsTestMode] = useState(true);
+  const [initials, setInitials] = useState('FP');
+
+  useEffect(() => {
+    if (!getMerchantKey()) return;
+    getMerchantProfile()
+      .then((profile) => {
+        if (profile?.initials) {
+          setInitials(profile.initials);
+        }
+      })
+      .catch(() => {
+        // Leave fallback initials when unauthenticated or on login page
+      });
+  }, []);
+
+  const handleLogout = async () => {
+    await logoutMerchantApi();
+    logoutMerchant();
+  };
 
   return (
     <header className="h-16 border-b border-gray-200 bg-white px-6 flex items-center justify-between sticky top-0 z-20 shadow-2xs">
@@ -21,10 +42,10 @@ export const Navbar: React.FC = () => {
 
       {/* RIGHT CONTROLS */}
       <div className="flex items-center space-x-5">
-        {/* Test Mode Toggle Switch matching screenshot */}
         <div className="flex items-center space-x-2">
           <span className="text-xs font-semibold text-gray-600">Test Mode</span>
           <button
+            type="button"
             onClick={() => setIsTestMode(!isTestMode)}
             className={`w-9 h-5 rounded-full transition-colors relative flex items-center px-0.5 ${
               isTestMode ? 'bg-blue-600' : 'bg-gray-300'
@@ -38,12 +59,14 @@ export const Navbar: React.FC = () => {
           </button>
         </div>
 
-        {/* Help icon (?) */}
-        <button className="text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100 transition-colors">
+        <Link
+          href="/audit-logs"
+          title="Help & Audit Logs"
+          className="text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100 transition-colors"
+        >
           <HelpCircle className="w-5 h-5" />
-        </button>
+        </Link>
 
-        {/* Notifications */}
         <Link
           href="/notifications"
           className="relative text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100 transition-colors"
@@ -53,15 +76,23 @@ export const Navbar: React.FC = () => {
         </Link>
 
         {/* Profile Avatar */}
-        <Link href="/profile" className="flex items-center">
+        <Link href="/profile" title="Profile & Security" className="flex items-center">
           <div className="w-8 h-8 rounded-full bg-slate-800 text-white flex items-center justify-center font-bold text-xs shadow-xs ring-2 ring-gray-100 hover:ring-blue-500 transition-all overflow-hidden">
             <span className="bg-gradient-to-tr from-blue-600 to-indigo-600 w-full h-full flex items-center justify-center text-white">
-              AM
+              {initials}
             </span>
           </div>
         </Link>
+
+        <button
+          type="button"
+          onClick={handleLogout}
+          title="Logout"
+          className="text-gray-500 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors"
+        >
+          <LogOut className="w-4 h-4" />
+        </button>
       </div>
     </header>
   );
 };
-

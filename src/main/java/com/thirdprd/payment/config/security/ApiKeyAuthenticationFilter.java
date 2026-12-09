@@ -1,7 +1,12 @@
 package com.thirdprd.payment.config.security;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.thirdprd.payment.common.dto.ApiResponse;
 import com.thirdprd.payment.merchant.entity.MerchantApiKey;
 import com.thirdprd.payment.merchant.repository.MerchantApiKeyRepository;
+import com.thirdprd.payment.merchant.repository.MerchantSessionRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,12 +31,18 @@ import java.util.Optional;
 public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
 
     private static final BCryptPasswordEncoder BCRYPT = new BCryptPasswordEncoder();
+    private static final ObjectMapper ERROR_MAPPER = new ObjectMapper()
+            .registerModule(new JavaTimeModule())
+            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
 
     private final MerchantApiKeyRepository apiKeyRepository;
     private final JwtService jwtService;
 
     @Value("${security.api-key.require-secret:true}")
     private boolean requireApiKeySecret = true;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private MerchantSessionRepository merchantSessionRepository;
 
     public ApiKeyAuthenticationFilter(MerchantApiKeyRepository apiKeyRepository, JwtService jwtService) {
         this.apiKeyRepository = apiKeyRepository;
@@ -52,25 +63,49 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
             if (token.isEmpty()) {
                 response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                 response.setContentType("application/json");
-                response.getWriter().write("{\"success\":false,\"error\":{\"code\":\"UNAUTHORIZED\",\"message\":\"Empty Authorization bearer key. Please log in.\"}}");
+                response.getWriter().write(ERROR_MAPPER.writeValueAsString(
+                        ApiResponse.error("UNAUTHORIZED", "Empty Authorization bearer key. Please log in.")));
                 return;
             }
 
             if (jwtService != null && jwtService.validateToken(token)) {
-                String merchantIdStr = jwtService.getMerchantIdFromToken(token);
-                if (merchantIdStr != null && !merchantIdStr.isBlank()) {
-                    try {
-                        java.util.UUID merchantId = java.util.UUID.fromString(merchantIdStr);
-                        String role = jwtService.getRoleFromToken(token);
-                        String authority = "ROLE_" + (role != null && !role.isBlank() ? role.trim().toUpperCase() : "MERCHANT");
-                        MerchantAuthenticationToken authToken = new MerchantAuthenticationToken(
-                                merchantId,
-                                token,
-                                List.of(new SimpleGrantedAuthority(authority))
-                        );
-                        SecurityContextHolder.getContext().setAuthentication(authToken);
-                    } catch (IllegalArgumentException ignored) {
-                        // Invalid merchant UUID in token -> leave unauthenticated
+                if (jwtService.isCustomerToken(token)) {
+                    String customerIdStr = jwtService.getCustomerIdFromToken(token);
+                    if (customerIdStr != null && !customerIdStr.isBlank()) {
+                        try {
+                            java.util.UUID customerId = java.util.UUID.fromString(customerIdStr);
+                            String email = jwtService.getEmailFromToken(token);
+                            CustomerPrincipal principal = new CustomerPrincipal(customerId, email, "CUSTOMER");
+                            CustomerAuthenticationToken customerAuth = new CustomerAuthenticationToken(
+                                    principal,
+                                    token,
+                                    List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"))
+                            );
+                            SecurityContextHolder.getContext().setAuthentication(customerAuth);
+                        } catch (IllegalArgumentException ignored) {
+                            // Invalid customer UUID in token -> leave unauthenticated
+                        }
+                    }
+                } else {
+                    boolean sessionRevoked = merchantSessionRepository != null
+                            && merchantSessionRepository.existsByTokenFingerprintAndRevokedAtIsNotNull(sha256Hex(token));
+                    if (!sessionRevoked) {
+                        String merchantIdStr = jwtService.getMerchantIdFromToken(token);
+                        if (merchantIdStr != null && !merchantIdStr.isBlank()) {
+                            try {
+                                java.util.UUID merchantId = java.util.UUID.fromString(merchantIdStr);
+                                String role = jwtService.getRoleFromToken(token);
+                                String authority = "ROLE_" + (role != null && !role.isBlank() ? role.trim().toUpperCase() : "MERCHANT");
+                                MerchantAuthenticationToken authToken = new MerchantAuthenticationToken(
+                                        merchantId,
+                                        token,
+                                        List.of(new SimpleGrantedAuthority(authority))
+                                );
+                                SecurityContextHolder.getContext().setAuthentication(authToken);
+                            } catch (IllegalArgumentException ignored) {
+                                // Invalid merchant UUID in token -> leave unauthenticated
+                            }
+                        }
                     }
                 }
             } else {

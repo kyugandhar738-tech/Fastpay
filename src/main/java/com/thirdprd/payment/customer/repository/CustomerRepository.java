@@ -10,4 +10,8 @@ import java.util.UUID;
 @Repository
 public interface CustomerRepository extends JpaRepository<Customer, UUID> {
     Optional<Customer> findByIdAndMerchantId(UUID id, UUID merchantId);
+
+    Optional<Customer> findByGoogleSub(String googleSub);
+
+    Optional<Customer> findByEmailIgnoreCase(String email);
 }

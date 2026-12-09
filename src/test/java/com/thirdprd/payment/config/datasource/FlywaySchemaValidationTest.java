@@ -14,10 +14,15 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TimeZone;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class FlywaySchemaValidationTest {
+
+    static {
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+    }
 
     @Test
     void mysqlHistorianMigrationsApplyCleanly() {
@@ -52,7 +57,7 @@ class FlywaySchemaValidationTest {
                 .load();
 
         MigrationInfo[] migrations = flyway.info().all();
-        assertEquals(18, migrations.length, "Expected 18 sequential PostgreSQL migrations (V1, V1_1, V2..V17)");
+        assertEquals(20, migrations.length, "Expected 20 sequential PostgreSQL migrations (V1, V1_1, V2..V19)");
 
         Set<String> seenVersions = new HashSet<>();
         for (MigrationInfo info : migrations) {
@@ -84,5 +89,6 @@ class FlywaySchemaValidationTest {
                             || allSqlLower.contains("create table " + table),
                     "Missing CREATE TABLE DDL for core entity table: " + table);
         }
+        assertTrue(allSqlLower.contains("google_sub"), "Customer Google auth columns must exist in migrations");
     }
 }

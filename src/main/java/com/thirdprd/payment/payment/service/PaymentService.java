@@ -60,6 +60,8 @@ public class PaymentService {
     private com.thirdprd.payment.ledger.service.LedgerService ledgerService;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private TransactionTemplate transactionTemplate;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.thirdprd.payment.provider.UpiValidationService upiValidationService;
 
     public PaymentService(OrderService orderService,
                           OrderRepository orderRepository,
@@ -246,6 +248,19 @@ public class PaymentService {
 
         if (paymentRepository.existsByOrderIdAndStatusIn(order.getId(), ACTIVE_OR_COMPLETED_PAYMENT_STATUSES)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Order already has an active or completed payment");
+        }
+
+        boolean isUpiMethod = request.getMethod() != null
+                && ("UPI".equalsIgnoreCase(request.getMethod().trim()) || "UPI_QR".equalsIgnoreCase(request.getMethod().trim()));
+        boolean hasVpa = request.getVpa() != null && !request.getVpa().isBlank();
+        boolean isCollectFlow = "collect".equalsIgnoreCase(request.getUpiFlow());
+        if (isUpiMethod && (hasVpa || isCollectFlow)) {
+            com.thirdprd.payment.provider.UpiValidationService validator =
+                    upiValidationService != null ? upiValidationService : new com.thirdprd.payment.provider.UpiValidationService();
+            com.thirdprd.payment.provider.UpiValidationService.VpaVerificationResult vpaResult = validator.verifyVpa(request.getVpa());
+            if (!vpaResult.isValid()) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, vpaResult.getMessage());
+            }
         }
 
         order.setStatus(OrderStatus.ATTEMPTED);

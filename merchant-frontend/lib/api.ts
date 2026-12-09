@@ -271,3 +271,128 @@ export async function searchAnalyticsPayments(
   }
   return json.data || [];
 }
+
+export interface MerchantSessionItem {
+  id: string;
+  deviceName: string;
+  userAgent: string;
+  ipAddress: string;
+  lastActiveAt: string;
+  current: boolean;
+}
+
+export interface MerchantProfileResponse {
+  userId: string;
+  merchantId: string;
+  name: string;
+  firstName: string;
+  lastName: string;
+  initials: string;
+  email: string;
+  phone: string;
+  businessName: string;
+  role: string;
+  jobTitle: string;
+  twoFactorEnabled: boolean;
+  passwordUpdatedAt: string;
+  sessions: MerchantSessionItem[];
+}
+
+export async function getMerchantProfile(): Promise<MerchantProfileResponse> {
+  const res = await merchantFetch('/api/v1/merchant/profile', { method: 'GET' });
+  const json = await parseJsonSafely<MerchantProfileResponse>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to load profile (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function updateMerchantProfile(payload: {
+  name: string;
+  phone?: string;
+  businessName?: string;
+  jobTitle?: string;
+}): Promise<MerchantProfileResponse> {
+  const res = await merchantFetch('/api/v1/merchant/profile', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  const json = await parseJsonSafely<MerchantProfileResponse>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to update profile (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function changeMerchantPassword(payload: {
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}): Promise<{ message: string; passwordUpdatedAt: string }> {
+  const res = await merchantFetch('/api/v1/merchant/profile/change-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  const json = await parseJsonSafely<{ message: string; passwordUpdatedAt: string }>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to change password (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function toggleMerchant2FA(enabled: boolean): Promise<{ twoFactorEnabled: boolean; message: string }> {
+  const res = await merchantFetch('/api/v1/merchant/profile/2fa', {
+    method: 'POST',
+    body: JSON.stringify({ enabled }),
+  });
+  const json = await parseJsonSafely<{ twoFactorEnabled: boolean; message: string }>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to update 2FA setting (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function revokeMerchantSession(sessionId: string): Promise<void> {
+  const res = await merchantFetch(`/api/v1/merchant/profile/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  });
+  const json = await parseJsonSafely<any>(res);
+  if (!res.ok || !json?.success) {
+    throw new Error(json?.error?.message || `Failed to revoke session (HTTP ${res.status})`);
+  }
+}
+
+export async function revokeAllMerchantSessions(): Promise<{ revokedCount: number; message: string }> {
+  const res = await merchantFetch('/api/v1/merchant/profile/sessions', {
+    method: 'DELETE',
+  });
+  const json = await parseJsonSafely<{ revokedCount: number; message: string }>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Failed to revoke sessions (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function logoutMerchantApi(): Promise<void> {
+  const token = typeof window !== 'undefined' ? sessionStorage.getItem('fastpay_merchant_key') : null;
+  if (!token) return;
+  try {
+    await fetch(`${BASE_URL}/api/v1/merchant/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    // Best-effort backend logout before clearing client token
+  }
+}
+
+export async function deleteMerchantAccount(password: string): Promise<void> {
+  const res = await merchantFetch('/api/v1/merchant/profile', {
+    method: 'DELETE',
+    body: JSON.stringify({ password }),
+  });
+  const json = await parseJsonSafely<any>(res);
+  if (!res.ok || !json?.success) {
+    throw new Error(json?.error?.message || `Failed to delete account (HTTP ${res.status})`);
+  }
+}

@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
-import { getOrder, createDemoOrder, createPayment, getPayment, clearAttemptIdempotencyKey, PaymentResponse } from '../../../../lib/api';
+import { getOrder, createDemoOrder, createPayment, getPayment, verifyUpiId, clearAttemptIdempotencyKey, PaymentResponse, UpiVerificationResponse } from '../../../../lib/api';
 import { PaymentSseClient } from '../../../../lib/sse';
-import { ArrowLeft, Lock, AlertCircle, Clock } from 'lucide-react';
+import { ArrowLeft, Lock, AlertCircle, Clock, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
 
 const FIVE_MINUTES_SECONDS = 300; // 5 minutes = 300 seconds
 
@@ -18,6 +18,9 @@ export default function UpiPaymentPage() {
 
   const [payment, setPayment] = useState<PaymentResponse | null>(null);
   const [vpaInput, setVpaInput] = useState<string>('');
+  const [vpaStatus, setVpaStatus] = useState<'idle' | 'checking' | 'valid' | 'invalid'>('idle');
+  const [vpaCheck, setVpaCheck] = useState<UpiVerificationResponse | null>(null);
+  const vpaCheckSeqRef = useRef<number>(0);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string>('');
   const [orderAmountPaise, setOrderAmountPaise] = useState<number>(() => {
@@ -47,8 +50,70 @@ export default function UpiPaymentPage() {
   const [isExpired, setIsExpired] = useState<boolean>(false);
   const [selectedApp, setSelectedApp] = useState<'gpay' | 'phonepe' | 'paytm' | 'bhim' | null>(null);
 
+  const runUpiVerification = async (rawVpa: string): Promise<UpiVerificationResponse> => {
+    const trimmed = rawVpa.trim();
+    const seq = ++vpaCheckSeqRef.current;
+
+    if (!trimmed) {
+      const emptyRes: UpiVerificationResponse = {
+        valid: false,
+        vpa: '',
+        errorCode: 'EMPTY_VPA',
+        message: 'Please enter a UPI ID (for example: username@okicici).',
+      };
+      setVpaStatus('invalid');
+      setVpaCheck(emptyRes);
+      return emptyRes;
+    }
+
+    setVpaStatus('checking');
+    setVpaCheck(null);
+
+    try {
+      const result = await verifyUpiId(trimmed, orderId);
+      if (seq !== vpaCheckSeqRef.current) {
+        return result;
+      }
+      setVpaCheck(result);
+      setVpaStatus(result.valid ? 'valid' : 'invalid');
+      const amtRupees = ((payment?.amount || orderAmountPaise || 700000) / 100).toFixed(2);
+      const pa = result.valid ? result.vpa : 'merchant@upi';
+      setUpiQrData(`upi://pay?pa=${encodeURIComponent(pa)}&pn=Acme%20Store&am=${amtRupees}&cu=INR`);
+      return result;
+    } catch (err: any) {
+      const errRes: UpiVerificationResponse = {
+        valid: false,
+        vpa: trimmed,
+        errorCode: 'VERIFICATION_UNAVAILABLE',
+        message: err?.message || 'Unable to verify UPI ID right now. Please try again.',
+      };
+      if (seq === vpaCheckSeqRef.current) {
+        setVpaCheck(errRes);
+        setVpaStatus('invalid');
+      }
+      return errRes;
+    }
+  };
+
+  useEffect(() => {
+    const trimmed = vpaInput.trim();
+    if (!trimmed) {
+      vpaCheckSeqRef.current++;
+      setVpaStatus('idle');
+      setVpaCheck(null);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      runUpiVerification(trimmed);
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [vpaInput]);
+
   const handleSelectApp = (app: 'gpay' | 'phonepe' | 'paytm' | 'bhim') => {
     setSelectedApp(app);
+    setSubmitError('');
     const amtRupees = ((payment?.amount || orderAmountPaise || 700000) / 100).toFixed(2);
     let sampleVpa = '';
     if (app === 'gpay') sampleVpa = 'customer@okhdfcbank';
@@ -62,9 +127,17 @@ export default function UpiPaymentPage() {
 
   const handleVpaChange = (val: string) => {
     setVpaInput(val);
+    setSubmitError('');
     const amtRupees = ((payment?.amount || orderAmountPaise || 700000) / 100).toFixed(2);
-    const pa = val.trim() || 'merchant@upi';
-    setUpiQrData(`upi://pay?pa=${encodeURIComponent(pa)}&pn=Acme%20Store&am=${amtRupees}&cu=INR`);
+    if (!val.trim()) {
+      vpaCheckSeqRef.current++;
+      setVpaStatus('idle');
+      setVpaCheck(null);
+      setUpiQrData(`upi://pay?pa=merchant@upi&pn=Acme%20Store&am=${amtRupees}&cu=INR`);
+    } else {
+      setVpaStatus('idle');
+      setVpaCheck(null);
+    }
   };
 
   // Authoritative 5-minute expiry timer calculation
@@ -186,11 +259,32 @@ export default function UpiPaymentPage() {
 
   const handlePay = async () => {
     if (isExpired || orderId === 'demo') return;
-    setSubmitting(true);
     setSubmitError('');
+
+    const trimmedVpa = vpaInput.trim();
+    let vpaToSubmit: string | undefined = undefined;
+
+    if (trimmedVpa.length > 0) {
+      if (vpaStatus === 'invalid') {
+        setSubmitError(vpaCheck?.message || 'Please enter a valid UPI ID before proceeding.');
+        return;
+      }
+      if (vpaStatus !== 'valid' || vpaCheck?.vpa !== trimmedVpa) {
+        const verification = await runUpiVerification(trimmedVpa);
+        if (!verification.valid) {
+          setSubmitError(verification.message);
+          return;
+        }
+        vpaToSubmit = verification.vpa;
+      } else {
+        vpaToSubmit = vpaCheck.vpa;
+      }
+    }
+
+    setSubmitting(true);
     const amountToPay = payment?.amount || orderAmountPaise || 700000;
     try {
-      const pay = await createPayment(orderId, 'UPI', { vpa: vpaInput || undefined, amount: amountToPay, confirm: true });
+      const pay = await createPayment(orderId, 'UPI', { vpa: vpaToSubmit, amount: amountToPay, confirm: true });
       if (typeof window !== 'undefined') {
         sessionStorage.setItem(`payment_${orderId}`, JSON.stringify(pay));
         sessionStorage.setItem(`payment_${pay.id}`, JSON.stringify(pay));
@@ -362,7 +456,7 @@ export default function UpiPaymentPage() {
             {/* Enter UPI ID / VPA */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-semibold text-gray-700">Enter UPI ID / VPA</label>
+                <label htmlFor="upi-vpa-input" className="block text-xs font-semibold text-gray-700">Enter UPI ID / VPA</label>
                 {vpaInput && (
                   <button
                     type="button"
@@ -373,16 +467,64 @@ export default function UpiPaymentPage() {
                   </button>
                 )}
               </div>
-              <input
-                type="text"
-                value={vpaInput}
-                onChange={(e) => handleVpaChange(e.target.value)}
-                placeholder="Ex: username@bank"
-                className="w-full px-3.5 py-3 border border-gray-300 rounded-xl text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
+              <div className="flex items-stretch space-x-2">
+                <input
+                  id="upi-vpa-input"
+                  type="text"
+                  value={vpaInput}
+                  onChange={(e) => handleVpaChange(e.target.value)}
+                  onBlur={() => {
+                    if (vpaInput.trim() && vpaStatus === 'idle') {
+                      runUpiVerification(vpaInput);
+                    }
+                  }}
+                  placeholder="Ex: username@okicici"
+                  aria-invalid={vpaStatus === 'invalid'}
+                  className={`flex-1 px-3.5 py-3 border rounded-xl text-sm text-gray-900 focus:outline-none focus:ring-2 ${
+                    vpaStatus === 'valid'
+                      ? 'border-emerald-500 focus:ring-emerald-500 bg-emerald-50/30'
+                      : vpaStatus === 'invalid'
+                      ? 'border-rose-500 focus:ring-rose-500 bg-rose-50/30'
+                      : 'border-gray-300 focus:ring-blue-600'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => runUpiVerification(vpaInput)}
+                  disabled={vpaStatus === 'checking'}
+                  className="px-3.5 py-2 border border-gray-300 hover:border-blue-500 hover:bg-blue-50 text-xs font-bold text-gray-700 rounded-xl transition-colors disabled:opacity-50 shrink-0"
+                >
+                  {vpaStatus === 'checking' ? 'Checking...' : 'Verify'}
+                </button>
+              </div>
+
+              {vpaStatus === 'checking' && (
+                <div className="flex items-center space-x-1.5 mt-2 text-xs text-blue-600 font-medium">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>Checking UPI ID...</span>
+                </div>
+              )}
+
+              {vpaStatus === 'valid' && vpaCheck && (
+                <div className="flex items-center space-x-1.5 mt-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 font-medium">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    Valid UPI ID{vpaCheck.pspName ? ` • ${vpaCheck.pspName}` : ''}
+                    {vpaCheck.accountHolderName ? ` (${vpaCheck.accountHolderName})` : ''}
+                  </span>
+                </div>
+              )}
+
+              {vpaStatus === 'invalid' && vpaCheck && (
+                <div className="flex items-start space-x-1.5 mt-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 font-medium">
+                  <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{vpaCheck.message}</span>
+                </div>
+              )}
+
               <div className="flex items-center space-x-1 mt-2 text-[11px] text-gray-500">
                 <Lock className="w-3 h-3 text-gray-400" />
-                <span>QR code and intent automatically sync with entered UPI ID</span>
+                <span>QR code and intent automatically sync with verified UPI ID</span>
               </div>
             </div>
           </div>
@@ -399,8 +541,8 @@ export default function UpiPaymentPage() {
             )}
             <button
               onClick={handlePay}
-              disabled={submitting}
-              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center space-x-2 disabled:opacity-60"
+              disabled={submitting || vpaStatus === 'checking' || (vpaInput.trim().length > 0 && vpaStatus === 'invalid')}
+              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center space-x-2 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <span>{submitting ? 'Processing...' : `Pay ${((payment?.amount || orderAmountPaise || 700000) / 100).toLocaleString('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })}`}</span>
               <Lock className="w-4 h-4" />

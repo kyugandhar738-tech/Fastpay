@@ -3,6 +3,8 @@ package com.thirdprd.payment.merchant;
 import com.thirdprd.payment.audit.entity.AuditLog;
 import com.thirdprd.payment.audit.repository.AuditLogRepository;
 import com.thirdprd.payment.common.dto.ApiResponse;
+import com.thirdprd.payment.common.enums.ErrorCode;
+import com.thirdprd.payment.common.exception.BusinessException;
 import com.thirdprd.payment.common.exception.ResourceNotFoundException;
 import com.thirdprd.payment.common.exception.UnauthorizedException;
 import com.thirdprd.payment.config.security.JwtService;
@@ -98,6 +100,8 @@ public class MerchantPlatformController {
     private com.thirdprd.payment.settlement.service.SettlementService settlementService;
     @Autowired(required = false)
     private com.thirdprd.payment.dispute.service.DisputeService disputeService;
+    @Autowired(required = false)
+    private com.thirdprd.payment.merchant.repository.MerchantSessionRepository merchantSessionRepository;
 
     @Autowired
     public MerchantPlatformController(
@@ -200,6 +204,7 @@ public class MerchantPlatformController {
 
         // Issue HMAC-SHA256 JWT Token
         String token = jwtService.generateToken(merchantId, user.getEmail(), user.getRole());
+        recordOrTouchSession(merchantId, user.getId(), token);
 
         // Audit Log Entry
         logAuditAction(merchantId, user.getId(), user.getName(), "ACTION_LOGIN", "USER", user.getId().toString());
@@ -265,6 +270,7 @@ public class MerchantPlatformController {
         UUID merchantUuid = resolveOrCreateMerchantId(user.getEmail(), user.getName());
         String merchantIdStr = "merch_FP" + merchantUuid.toString().replaceAll("-", "").substring(0, 8);
         String token = jwtService.generateToken(merchantUuid, user.getEmail(), user.getRole());
+        recordOrTouchSession(merchantUuid, user.getId(), token);
 
         logAuditAction(merchantUuid, user.getId(), user.getName(), "ACTION_REGISTER", "MERCHANT", merchantIdStr);
 
@@ -277,6 +283,267 @@ public class MerchantPlatformController {
         );
 
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    // =========================================================================
+    // PART B2: MERCHANT PROFILE, PASSWORD, 2FA, SESSIONS, LOGOUT & ACCOUNT DELETE
+    // =========================================================================
+
+    @GetMapping("/profile")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getProfile(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String token = extractBearerToken(authHeader);
+        User user = resolveAuthenticatedUser(token, merchantId).orElse(null);
+        Merchant merchant = merchantRepository != null ? merchantRepository.findById(merchantId).orElse(null) : null;
+
+        if (token != null && user != null) {
+            recordOrTouchSession(merchantId, user.getId(), token);
+        }
+
+        return ResponseEntity.ok(ApiResponse.success(buildProfilePayload(merchantId, user, merchant, token)));
+    }
+
+    @RequestMapping(value = "/profile", method = {RequestMethod.PUT, RequestMethod.PATCH})
+    public ResponseEntity<ApiResponse<Map<String, Object>>> updateProfile(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String token = extractBearerToken(authHeader);
+        User user = resolveAuthenticatedUser(token, merchantId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", merchantId));
+
+        String rawName = request.get("name") != null ? String.valueOf(request.get("name")).trim() : null;
+        if (rawName != null) {
+            if (rawName.isBlank()) {
+                return ResponseEntity.badRequest().body(ApiResponse.error("BAD_REQUEST", "Name cannot be empty"));
+            }
+            user.setName(rawName);
+        }
+
+        if (request.containsKey("phone")) {
+            String phone = request.get("phone") != null ? String.valueOf(request.get("phone")).trim() : null;
+            user.setPhone(phone != null && !phone.isBlank() ? phone : null);
+        }
+
+        if (request.containsKey("jobTitle")) {
+            String jobTitle = request.get("jobTitle") != null ? String.valueOf(request.get("jobTitle")).trim() : null;
+            if (jobTitle != null && !jobTitle.isBlank()) {
+                user.setJobTitle(jobTitle);
+            }
+        }
+
+        user.setUpdatedAt(Instant.now());
+        user = userRepository.save(user);
+
+        Merchant merchant = merchantRepository != null ? merchantRepository.findById(merchantId).orElse(null) : null;
+        if (merchant != null && request.get("businessName") != null) {
+            String businessName = String.valueOf(request.get("businessName")).trim();
+            if (!businessName.isBlank()) {
+                merchant.setName(businessName);
+                merchant = merchantRepository.save(merchant);
+            }
+        }
+
+        logAuditAction(merchantId, user.getId(), user.getName(), "ACTION_PROFILE_UPDATED", "USER", user.getId().toString());
+        return ResponseEntity.ok(ApiResponse.success(buildProfilePayload(merchantId, user, merchant, token)));
+    }
+
+    @PostMapping("/profile/change-password")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> changePassword(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, String> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String token = extractBearerToken(authHeader);
+        User user = resolveAuthenticatedUser(token, merchantId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", merchantId));
+
+        String currentPassword = request.get("currentPassword");
+        String newPassword = request.get("newPassword");
+        String confirmPassword = request.get("confirmPassword");
+
+        if (currentPassword == null || currentPassword.isBlank()
+                || newPassword == null || newPassword.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("BAD_REQUEST", "Current password and new password are required"));
+        }
+        if (!passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(ApiResponse.error("INVALID_PASSWORD", "Current password is incorrect"));
+        }
+        if (newPassword.trim().length() < 8) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("WEAK_PASSWORD", "New password must be at least 8 characters long"));
+        }
+        if (confirmPassword != null && !newPassword.equals(confirmPassword)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("PASSWORD_MISMATCH", "New password and confirmation do not match"));
+        }
+        if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("PASSWORD_REUSE", "New password must differ from current password"));
+        }
+
+        Instant now = Instant.now();
+        user.setPasswordHash(passwordEncoder.encode(newPassword));
+        user.setPasswordUpdatedAt(now);
+        user.setUpdatedAt(now);
+        userRepository.save(user);
+
+        logAuditAction(merchantId, user.getId(), user.getName(), "ACTION_PASSWORD_CHANGED", "USER", user.getId().toString());
+
+        return ResponseEntity.ok(ApiResponse.success(Map.of(
+                "message", "Password updated successfully",
+                "passwordUpdatedAt", now.toString()
+        )));
+    }
+
+    @PostMapping("/profile/2fa")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> toggleTwoFactorAuth(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody Map<String, Object> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String token = extractBearerToken(authHeader);
+        User user = resolveAuthenticatedUser(token, merchantId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", merchantId));
+
+        boolean enabled = Boolean.TRUE.equals(request.get("enabled"))
+                || "true".equalsIgnoreCase(String.valueOf(request.get("enabled")));
+        user.setTwoFactorEnabled(enabled);
+        user.setUpdatedAt(Instant.now());
+        userRepository.save(user);
+
+        logAuditAction(merchantId, user.getId(), user.getName(),
+                enabled ? "ACTION_2FA_ENABLED" : "ACTION_2FA_DISABLED",
+                "USER", user.getId().toString());
+
+        return ResponseEntity.ok(ApiResponse.success(Map.of(
+                "twoFactorEnabled", enabled,
+                "message", enabled ? "Two-factor authentication enabled" : "Two-factor authentication disabled"
+        )));
+    }
+
+    @DeleteMapping("/profile/sessions/{sessionId}")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> revokeSession(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @PathVariable UUID sessionId) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String token = extractBearerToken(authHeader);
+        String currentFingerprint = token != null ? fingerprintToken(token) : "";
+
+        if (merchantSessionRepository == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiResponse.error("SERVICE_UNAVAILABLE", "Session persistence unavailable"));
+        }
+
+        com.thirdprd.payment.merchant.entity.MerchantSession session = merchantSessionRepository.findById(sessionId)
+                .orElseThrow(() -> new ResourceNotFoundException("MerchantSession", sessionId));
+        if (!merchantId.equals(session.getMerchantId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.error("FORBIDDEN", "Access denied to revoke another merchant's session"));
+        }
+
+        boolean wasCurrent = currentFingerprint.equals(session.getTokenFingerprint());
+        if (session.getRevokedAt() == null) {
+            session.setRevokedAt(Instant.now());
+            merchantSessionRepository.save(session);
+        }
+
+        logAuditAction(merchantId, merchantId, "Merchant", "ACTION_SESSION_REVOKED", "SESSION", sessionId.toString());
+        return ResponseEntity.ok(ApiResponse.success(Map.of(
+                "revokedSessionId", sessionId.toString(),
+                "revokedCurrentSession", wasCurrent
+        )));
+    }
+
+    @DeleteMapping("/profile/sessions")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> revokeAllOtherSessions(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String token = extractBearerToken(authHeader);
+        String currentFingerprint = token != null ? fingerprintToken(token) : "";
+
+        int revokedCount = 0;
+        if (merchantSessionRepository != null) {
+            Instant now = Instant.now();
+            List<com.thirdprd.payment.merchant.entity.MerchantSession> activeSessions =
+                    merchantSessionRepository.findByMerchantIdAndRevokedAtIsNullOrderByLastActiveAtDesc(merchantId);
+            for (com.thirdprd.payment.merchant.entity.MerchantSession s : activeSessions) {
+                if (!currentFingerprint.equals(s.getTokenFingerprint())) {
+                    s.setRevokedAt(now);
+                    merchantSessionRepository.save(s);
+                    revokedCount++;
+                }
+            }
+        }
+
+        logAuditAction(merchantId, merchantId, "Merchant", "ACTION_ALL_SESSIONS_REVOKED", "SESSION", String.valueOf(revokedCount));
+        return ResponseEntity.ok(ApiResponse.success(Map.of(
+                "revokedCount", revokedCount,
+                "message", revokedCount > 0 ? "All other active sessions revoked" : "No other active sessions to revoke"
+        )));
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> logout(
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String token = extractBearerToken(authHeader);
+        User user = resolveAuthenticatedUser(token, merchantId).orElse(null);
+
+        if (merchantSessionRepository != null && token != null) {
+            merchantSessionRepository.findFirstByMerchantIdAndTokenFingerprintAndRevokedAtIsNull(
+                            merchantId, fingerprintToken(token))
+                    .ifPresent(s -> {
+                        s.setRevokedAt(Instant.now());
+                        merchantSessionRepository.save(s);
+                    });
+        }
+
+        logAuditAction(merchantId, user != null ? user.getId() : merchantId,
+                user != null ? user.getName() : "Merchant", "ACTION_LOGOUT", "USER", merchantId.toString());
+
+        return ResponseEntity.ok(ApiResponse.success(Map.of(
+                "loggedOut", true,
+                "message", "Signed out successfully"
+        )));
+    }
+
+    @DeleteMapping("/profile")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> deleteAccount(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestBody(required = false) Map<String, String> request) {
+        UUID merchantId = extractMerchantId(authHeader);
+        String token = extractBearerToken(authHeader);
+        User user = resolveAuthenticatedUser(token, merchantId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", merchantId));
+
+        String password = request != null ? request.get("password") : null;
+        if (password == null || password.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("BAD_REQUEST", "Current password is required to delete your account"));
+        }
+        if (!passwordEncoder.matches(password, user.getPasswordHash())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(ApiResponse.error("INVALID_PASSWORD", "Incorrect password. Account was not deleted."));
+        }
+
+        if (merchantSessionRepository != null) {
+            Instant now = Instant.now();
+            for (com.thirdprd.payment.merchant.entity.MerchantSession s :
+                    merchantSessionRepository.findByMerchantIdAndRevokedAtIsNullOrderByLastActiveAtDesc(merchantId)) {
+                s.setRevokedAt(now);
+                merchantSessionRepository.save(s);
+            }
+        }
+
+        logAuditAction(merchantId, user.getId(), user.getName(), "ACTION_ACCOUNT_DELETED", "USER", user.getId().toString());
+        userRepository.delete(user);
+
+        return ResponseEntity.ok(ApiResponse.success(Map.of(
+                "deleted", true,
+                "message", "Merchant user account deleted permanently"
+        )));
     }
 
     // =========================================================================
@@ -551,12 +818,8 @@ public class MerchantPlatformController {
                     .body(ApiResponse.error("SERVICE_UNAVAILABLE", "Dispute service unavailable"));
         }
         Object paymentIdObj = request.get("paymentId");
-        if (paymentIdObj == null || String.valueOf(paymentIdObj).isBlank()) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(ApiResponse.error("BAD_REQUEST", "paymentId is required"));
-        }
-        UUID paymentId = UUID.fromString(String.valueOf(paymentIdObj));
-        Long amountPaise = request.get("amount") != null ? ((Number) request.get("amount")).longValue() : null;
+        UUID paymentId = parseRequiredUuid(paymentIdObj, "paymentId");
+        Long amountPaise = parseOptionalLong(request.get("amount"), "amount");
         String reason = request.get("reason") != null ? String.valueOf(request.get("reason")) : "CUSTOMER_DISPUTE";
 
         Dispute dispute = disputeService.openDispute(merchantId, paymentId, amountPaise, reason);
@@ -714,7 +977,8 @@ public class MerchantPlatformController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestBody Map<String, Object> request) {
         UUID merchantId = extractMerchantId(authHeader);
-        Long total = request.get("total") != null ? ((Number) request.get("total")).longValue() : 5000L;
+        Long parsedTotal = parseOptionalLong(request.get("total"), "total");
+        Long total = parsedTotal != null ? parsedTotal : 5000L;
 
         Invoice invoice = Invoice.builder()
                 .invoiceId("inv_" + UUID.randomUUID().toString().substring(0, 10))
@@ -761,18 +1025,16 @@ public class MerchantPlatformController {
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestBody Map<String, Object> request) {
         UUID merchantId = extractMerchantId(authHeader);
-        Long amount = request.get("amount") != null ? ((Number) request.get("amount")).longValue() : 10000L;
+        Long parsedAmount = parseOptionalLong(request.get("amount"), "amount");
+        Long amount = parsedAmount != null ? parsedAmount : 10000L;
         if (amount < 100) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(ApiResponse.error("BAD_REQUEST", "Minimum payment link amount is 100 minor units"));
         }
-        int maxUses = request.get("maxUses") != null ? ((Number) request.get("maxUses")).intValue() : 1;
-        if (maxUses < 1) {
-            maxUses = 1;
-        }
-        long expiresInSec = request.get("expiresInSeconds") != null
-                ? ((Number) request.get("expiresInSeconds")).longValue()
-                : 7L * 24 * 3600;
+        Integer parsedMaxUses = parseOptionalInt(request.get("maxUses"), "maxUses");
+        int maxUses = (parsedMaxUses != null && parsedMaxUses >= 1) ? parsedMaxUses : 1;
+        Long parsedExpiresIn = parseOptionalLong(request.get("expiresInSeconds"), "expiresInSeconds");
+        long expiresInSec = parsedExpiresIn != null ? parsedExpiresIn : 7L * 24 * 3600;
         String desc = request.get("description") != null ? String.valueOf(request.get("description")) : null;
 
         String shortCode = "plink_" + UUID.randomUUID().toString().substring(0, 8);
@@ -1100,6 +1362,154 @@ public class MerchantPlatformController {
                 });
     }
 
+    private String extractBearerToken(String authHeader) {
+        if (authHeader != null && authHeader.startsWith("Bearer ")) {
+            String token = authHeader.substring(7).trim();
+            return token.isEmpty() ? null : token;
+        }
+        return null;
+    }
+
+    private Optional<User> resolveAuthenticatedUser(String token, UUID merchantId) {
+        if (token != null) {
+            String email = jwtService.getEmailFromToken(token);
+            if (email != null && !email.isBlank()) {
+                Optional<User> byEmail = userRepository.findByEmail(email.trim().toLowerCase());
+                if (byEmail.isPresent()) {
+                    return byEmail;
+                }
+            }
+        }
+        if (merchantRepository != null) {
+            Optional<Merchant> mOpt = merchantRepository.findById(merchantId);
+            if (mOpt.isPresent() && mOpt.get().getEmail() != null) {
+                return userRepository.findByEmail(mOpt.get().getEmail().trim().toLowerCase());
+            }
+        }
+        return Optional.empty();
+    }
+
+    private String fingerprintToken(String token) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            return java.util.HexFormat.of().formatHex(digest.digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            return String.valueOf(token.hashCode());
+        }
+    }
+
+    private String resolveUserAgentHeader() {
+        try {
+            if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+                String ua = attrs.getRequest().getHeader("User-Agent");
+                return (ua != null && !ua.isBlank()) ? ua.substring(0, Math.min(ua.length(), 480)) : "Web Browser";
+            }
+        } catch (Exception ignored) {
+        }
+        return "Web Browser";
+    }
+
+    private String summarizeDeviceName(String userAgent) {
+        if (userAgent == null || userAgent.isBlank()) return "Browser Session";
+        String lower = userAgent.toLowerCase(Locale.ROOT);
+        if (lower.contains("iphone")) return "iPhone Safari / App";
+        if (lower.contains("android")) return "Android Device";
+        if (lower.contains("mac os") || lower.contains("macintosh")) return "Mac Desktop";
+        if (lower.contains("windows")) return "Windows Desktop";
+        if (lower.contains("linux")) return "Linux Desktop";
+        return "Web Browser";
+    }
+
+    private void recordOrTouchSession(UUID merchantId, UUID userId, String token) {
+        if (merchantSessionRepository == null || token == null || token.isBlank()) {
+            return;
+        }
+        try {
+            String fingerprint = fingerprintToken(token);
+            String ua = resolveUserAgentHeader();
+            com.thirdprd.payment.merchant.entity.MerchantSession session = merchantSessionRepository
+                    .findFirstByMerchantIdAndTokenFingerprintAndRevokedAtIsNull(merchantId, fingerprint)
+                    .orElseGet(() -> {
+                        com.thirdprd.payment.merchant.entity.MerchantSession s =
+                                new com.thirdprd.payment.merchant.entity.MerchantSession();
+                        s.setMerchantId(merchantId);
+                        s.setUserId(userId);
+                        s.setTokenFingerprint(fingerprint);
+                        s.setDeviceName(summarizeDeviceName(ua));
+                        s.setUserAgent(ua);
+                        s.setIpAddress(resolveClientIp());
+                        s.setCreatedAt(Instant.now());
+                        return s;
+                    });
+            session.setLastActiveAt(Instant.now());
+            merchantSessionRepository.save(session);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private Map<String, Object> buildProfilePayload(UUID merchantId, User user, Merchant merchant, String currentToken) {
+        String fullName = user != null && user.getName() != null ? user.getName()
+                : (merchant != null && merchant.getName() != null ? merchant.getName() : "Merchant User");
+        String email = user != null && user.getEmail() != null ? user.getEmail()
+                : (merchant != null && merchant.getEmail() != null ? merchant.getEmail() : "");
+        String phone = user != null && user.getPhone() != null ? user.getPhone() : "";
+        String businessName = merchant != null && merchant.getName() != null ? merchant.getName() : fullName;
+        String role = user != null && user.getRole() != null ? user.getRole() : "OWNER";
+        String jobTitle = user != null && user.getJobTitle() != null && !user.getJobTitle().isBlank()
+                ? user.getJobTitle() : role;
+        boolean twoFactorEnabled = user != null && Boolean.TRUE.equals(user.getTwoFactorEnabled());
+        Instant pwdUpdated = user != null && user.getPasswordUpdatedAt() != null
+                ? user.getPasswordUpdatedAt()
+                : (user != null ? user.getCreatedAt() : Instant.now());
+
+        String[] nameParts = fullName.trim().split("\\s+", 2);
+        String firstName = nameParts.length > 0 ? nameParts[0] : fullName;
+        String lastName = nameParts.length > 1 ? nameParts[1] : "";
+        String initials = buildInitials(fullName);
+
+        String currentFingerprint = currentToken != null ? fingerprintToken(currentToken) : "";
+        List<Map<String, Object>> sessionsList = new ArrayList<>();
+        if (merchantSessionRepository != null) {
+            for (com.thirdprd.payment.merchant.entity.MerchantSession s :
+                    merchantSessionRepository.findByMerchantIdAndRevokedAtIsNullOrderByLastActiveAtDesc(merchantId)) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("id", s.getId().toString());
+                row.put("deviceName", s.getDeviceName());
+                row.put("userAgent", s.getUserAgent() != null ? s.getUserAgent() : "Web Browser");
+                row.put("ipAddress", s.getIpAddress() != null ? s.getIpAddress() : "127.0.0.1");
+                row.put("lastActiveAt", s.getLastActiveAt().toString());
+                row.put("current", currentFingerprint.equals(s.getTokenFingerprint()));
+                sessionsList.add(row);
+            }
+        }
+
+        Map<String, Object> profile = new LinkedHashMap<>();
+        profile.put("userId", user != null ? user.getId().toString() : merchantId.toString());
+        profile.put("merchantId", merchantId.toString());
+        profile.put("name", fullName);
+        profile.put("firstName", firstName);
+        profile.put("lastName", lastName);
+        profile.put("initials", initials);
+        profile.put("email", email);
+        profile.put("phone", phone);
+        profile.put("businessName", businessName);
+        profile.put("role", role);
+        profile.put("jobTitle", jobTitle);
+        profile.put("twoFactorEnabled", twoFactorEnabled);
+        profile.put("passwordUpdatedAt", pwdUpdated != null ? pwdUpdated.toString() : Instant.now().toString());
+        profile.put("sessions", sessionsList);
+        return profile;
+    }
+
+    private String buildInitials(String name) {
+        if (name == null || name.isBlank()) return "FP";
+        String[] parts = name.trim().split("\\s+");
+        if (parts.length == 1) {
+            return parts[0].substring(0, Math.min(2, parts[0].length())).toUpperCase();
+        }
+        return (parts[0].substring(0, 1) + parts[parts.length - 1].substring(0, 1)).toUpperCase();
+    }
+
     private String maskSecret(String secret) {
         if (secret == null || secret.length() <= 8) {
             return "****";
@@ -1138,5 +1548,44 @@ public class MerchantPlatformController {
         } catch (Exception ignored) {
         }
         return "unknown";
+    }
+
+    private UUID parseRequiredUuid(Object value, String fieldName) {
+        if (value == null || String.valueOf(value).isBlank()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, fieldName + " is required");
+        }
+        try {
+            return UUID.fromString(String.valueOf(value).trim());
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Invalid UUID format for field '" + fieldName + "'");
+        }
+    }
+
+    private Long parseOptionalLong(Object value, String fieldName) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number num) {
+            return num.longValue();
+        }
+        try {
+            return Long.parseLong(String.valueOf(value).trim());
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Invalid numeric value for field '" + fieldName + "'");
+        }
+    }
+
+    private Integer parseOptionalInt(Object value, String fieldName) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number num) {
+            return num.intValue();
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value).trim());
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Invalid integer value for field '" + fieldName + "'");
+        }
     }
 }

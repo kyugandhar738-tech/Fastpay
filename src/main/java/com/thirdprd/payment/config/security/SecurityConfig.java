@@ -64,13 +64,16 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus", "/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html").permitAll()
                         .requestMatchers("/api/v1/webhooks/**").permitAll()
+                        .requestMatchers("/api/v1/auth/google", "/api/v1/auth/google/nonce", "/api/v1/auth/login", "/api/v1/auth/register").permitAll()
+                        .requestMatchers("/api/v1/auth/me").hasRole("CUSTOMER")
                         .requestMatchers("/api/v1/merchant/register", "/api/v1/merchant/login", "/api/v1/merchant/forgot-password").permitAll()
                         .requestMatchers("/api/v1/links/public/**").permitAll()
                         .requestMatchers("/api/v1/checkout-session/**").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/v1/payments/*/stream").permitAll()
                         .requestMatchers("/api/v1/payment-methods/**", "/api/payment-methods/**").permitAll()
                         .requestMatchers("/api/v1/admin/**", "/api/v1/reconciliation/**").hasRole("ADMIN")
-                        .requestMatchers("/api/v1/routing/**", "/api/payments/**", "/api/v1/**").authenticated()
+                        .requestMatchers("/api/v1/routing/**", "/api/payments/**", "/api/ledger/**", "/api/v1/**")
+                        .hasAnyRole("MERCHANT", "OWNER", "ADMIN", "FINANCE", "DEVELOPER", "VIEWER", "MEMBER")
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(apiKeyAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);

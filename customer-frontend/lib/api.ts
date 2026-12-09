@@ -42,6 +42,15 @@ export interface PaymentResponse {
   checkoutToken?: string;
 }
 
+export interface UpiVerificationResponse {
+  valid: boolean;
+  vpa: string;
+  pspName?: string | null;
+  accountHolderName?: string | null;
+  errorCode?: string | null;
+  message: string;
+}
+
 export interface RefundResponse {
   id: string;
   paymentId: string;
@@ -253,6 +262,26 @@ export async function createPayment(
   return normalizePayment(json.data);
 }
 
+export async function verifyUpiId(vpa: string, orderId?: string): Promise<UpiVerificationResponse> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const chkToken = getCheckoutTokenForOrder(orderId);
+  if (chkToken) {
+    headers['X-Checkout-Token'] = chkToken;
+  }
+  const res = await fetch(`${BASE_URL}/api/v1/checkout-session/upi/verify`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ vpa }),
+  });
+  const json = await parseJsonSafely<UpiVerificationResponse>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Unable to verify UPI ID (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
 export async function getPayment(paymentId: string, apiKey?: string): Promise<PaymentResponse> {
   const auth = getAuthHeader(apiKey);
   const endpoint = auth
@@ -411,4 +440,93 @@ export async function getNetbankingBanks(): Promise<Record<string, string>> {
     "BOFA": "Bank of America",
     "SBM": "State Bank of Mauritius",
   };
+}
+
+export interface CustomerProfile {
+  id: string;
+  name?: string | null;
+  email: string;
+  authProvider: string;
+  emailVerified: boolean;
+  profilePictureUrl?: string | null;
+  role: string;
+}
+
+export interface CustomerAuthResponse {
+  token: string;
+  tokenType: string;
+  role: string;
+  customer: CustomerProfile;
+}
+
+export async function fetchGoogleAuthNonce(): Promise<string | undefined> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/v1/auth/google/nonce`, {
+      method: 'GET',
+    });
+    const json = await parseJsonSafely<{ nonce?: string }>(res);
+    if (res.ok && json?.success && json.data?.nonce) {
+      return json.data.nonce;
+    }
+  } catch {
+    // Nonce endpoint unavailable -> proceed without server nonce
+  }
+  return undefined;
+}
+
+export async function loginCustomerWithGoogle(credential: string, nonce?: string): Promise<CustomerAuthResponse> {
+  const payload: Record<string, string> = { credential };
+  if (nonce) {
+    payload.nonce = nonce;
+  }
+  const res = await fetch(`${BASE_URL}/api/v1/auth/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = await parseJsonSafely<CustomerAuthResponse>(res);
+  if (!res.ok || !json?.success || !json.data?.token) {
+    throw new Error(json?.error?.message || `Google Sign-In failed (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function loginCustomerWithPassword(email: string, password: string): Promise<CustomerAuthResponse> {
+  const res = await fetch(`${BASE_URL}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  const json = await parseJsonSafely<CustomerAuthResponse>(res);
+  if (!res.ok || !json?.success || !json.data?.token) {
+    throw new Error(json?.error?.message || `Sign in failed (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function registerCustomerWithPassword(name: string, email: string, password: string): Promise<CustomerAuthResponse> {
+  const res = await fetch(`${BASE_URL}/api/v1/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, email, password }),
+  });
+  const json = await parseJsonSafely<CustomerAuthResponse>(res);
+  if (!res.ok || !json?.success || !json.data?.token) {
+    throw new Error(json?.error?.message || `Registration failed (HTTP ${res.status})`);
+  }
+  return json.data;
+}
+
+export async function fetchCurrentCustomer(token: string): Promise<CustomerProfile> {
+  const res = await fetch(`${BASE_URL}/api/v1/auth/me`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  const json = await parseJsonSafely<CustomerProfile>(res);
+  if (!res.ok || !json?.success || !json.data) {
+    throw new Error(json?.error?.message || `Session expired (HTTP ${res.status})`);
+  }
+  return json.data;
 }

@@ -6,6 +6,48 @@ import Link from 'next/link';
 import { FastPayLogo } from '../../../components/FastPayLogo';
 import { Check, HelpCircle, ArrowRight } from 'lucide-react';
 
+const INDIAN_STATES = [
+  { code: 'AP', name: 'Andhra Pradesh' },
+  { code: 'AR', name: 'Arunachal Pradesh' },
+  { code: 'AS', name: 'Assam' },
+  { code: 'BR', name: 'Bihar' },
+  { code: 'CG', name: 'Chhattisgarh' },
+  { code: 'GA', name: 'Goa' },
+  { code: 'GJ', name: 'Gujarat' },
+  { code: 'HR', name: 'Haryana' },
+  { code: 'HP', name: 'Himachal Pradesh' },
+  { code: 'JH', name: 'Jharkhand' },
+  { code: 'KA', name: 'Karnataka' },
+  { code: 'KL', name: 'Kerala' },
+  { code: 'MP', name: 'Madhya Pradesh' },
+  { code: 'MH', name: 'Maharashtra' },
+  { code: 'MN', name: 'Manipur' },
+  { code: 'ML', name: 'Meghalaya' },
+  { code: 'MZ', name: 'Mizoram' },
+  { code: 'NL', name: 'Nagaland' },
+  { code: 'OD', name: 'Odisha' },
+  { code: 'PB', name: 'Punjab' },
+  { code: 'RJ', name: 'Rajasthan' },
+  { code: 'SK', name: 'Sikkim' },
+  { code: 'TN', name: 'Tamil Nadu' },
+  { code: 'TS', name: 'Telangana' },
+  { code: 'TR', name: 'Tripura' },
+  { code: 'UP', name: 'Uttar Pradesh' },
+  { code: 'UK', name: 'Uttarakhand' },
+  { code: 'WB', name: 'West Bengal' },
+] as const;
+
+const INDIAN_UNION_TERRITORIES = [
+  { code: 'AN', name: 'Andaman and Nicobar Islands' },
+  { code: 'CH', name: 'Chandigarh' },
+  { code: 'DN', name: 'Dadra and Nagar Haveli and Daman and Diu' },
+  { code: 'DL', name: 'Delhi' },
+  { code: 'JK', name: 'Jammu and Kashmir' },
+  { code: 'LA', name: 'Ladakh' },
+  { code: 'LD', name: 'Lakshadweep' },
+  { code: 'PY', name: 'Puducherry' },
+] as const;
+
 export default function OnboardingBusinessPage() {
   const router = useRouter();
 
@@ -246,18 +288,29 @@ export default function OnboardingBusinessPage() {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-gray-700 mb-1">State *</label>
+                    <label htmlFor="state-select" className="block text-xs font-bold text-gray-700 mb-1">State / Union Territory *</label>
                     <select
+                      id="state-select"
                       value={state}
                       onChange={(e) => setState(e.target.value)}
                       className="w-full px-3.5 py-2.5 border border-gray-200 rounded-lg text-xs text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-600 bg-gray-50/50"
                       required
                     >
-                      <option value="">Select state</option>
-                      <option value="KA">Karnataka</option>
-                      <option value="MH">Maharashtra</option>
-                      <option value="DL">Delhi</option>
-                      <option value="TN">Tamil Nadu</option>
+                      <option value="">Select state or union territory</option>
+                      <optgroup label="States (28)">
+                        {INDIAN_STATES.map((s) => (
+                          <option key={s.code} value={s.code}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Union Territories (8)">
+                        {INDIAN_UNION_TERRITORIES.map((ut) => (
+                          <option key={ut.code} value={ut.code}>
+                            {ut.name}
+                          </option>
+                        ))}
+                      </optgroup>
                     </select>
                   </div>
                 </div>

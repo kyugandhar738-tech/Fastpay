@@ -1,8 +1,10 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
-import { getOrder, createDemoOrder, createPayment, clearAttemptIdempotencyKey, PaymentResponse, OrderResponse } from '../../../lib/api';
+import { getOrder, createDemoOrder, createPayment, verifyUpiId, clearAttemptIdempotencyKey, PaymentResponse, OrderResponse, UpiVerificationResponse } from '../../../lib/api';
+import { CustomerSessionProfile, getCustomerProfile, getCustomerToken, logoutCustomer } from '../../../lib/auth';
 import { PaymentSseClient } from '../../../lib/sse';
 import { FastPayLogo } from '../../../components/ui/FastPayLogo';
 import {
@@ -37,6 +39,9 @@ export default function MethodSelectionPage() {
 
   // Form Inputs
   const [vpaInput, setVpaInput] = useState<string>('');
+  const [vpaStatus, setVpaStatus] = useState<'idle' | 'checking' | 'valid' | 'invalid'>('idle');
+  const [vpaCheck, setVpaCheck] = useState<UpiVerificationResponse | null>(null);
+  const vpaCheckSeqRef = useRef<number>(0);
   const [cardNumber, setCardNumber] = useState<string>('');
   const [cardExpiry, setCardExpiry] = useState<string>('');
   const [cardCvv, setCardCvv] = useState<string>('');
@@ -46,6 +51,13 @@ export default function MethodSelectionPage() {
   // Session UPI QR Data
   const [upiQrData, setUpiQrData] = useState<string>('upi://pay?pa=merchant@upi&pn=Acme%20Store&am=7000&cu=INR');
   const [activePayment, setActivePayment] = useState<PaymentResponse | null>(null);
+  const [customerSession, setCustomerSessionState] = useState<CustomerSessionProfile | null>(null);
+
+  useEffect(() => {
+    if (getCustomerToken()) {
+      setCustomerSessionState(getCustomerProfile());
+    }
+  }, []);
 
   const loadCheckoutOrder = async () => {
     if (!orderId) return;
@@ -86,16 +98,85 @@ export default function MethodSelectionPage() {
     loadCheckoutOrder();
   }, [orderId]);
 
+  const runInlineUpiVerification = async (rawVpa: string): Promise<UpiVerificationResponse> => {
+    const trimmed = rawVpa.trim();
+    const seq = ++vpaCheckSeqRef.current;
+    if (!trimmed) {
+      const emptyRes: UpiVerificationResponse = {
+        valid: false,
+        vpa: '',
+        errorCode: 'EMPTY_VPA',
+        message: 'Please enter a UPI ID (for example: username@okicici).',
+      };
+      setVpaStatus('invalid');
+      setVpaCheck(emptyRes);
+      return emptyRes;
+    }
+    setVpaStatus('checking');
+    setVpaCheck(null);
+    try {
+      const res = await verifyUpiId(trimmed, order?.id || orderId);
+      if (seq === vpaCheckSeqRef.current) {
+        setVpaCheck(res);
+        setVpaStatus(res.valid ? 'valid' : 'invalid');
+      }
+      return res;
+    } catch (err: any) {
+      const errRes: UpiVerificationResponse = {
+        valid: false,
+        vpa: trimmed,
+        errorCode: 'VERIFICATION_UNAVAILABLE',
+        message: err?.message || 'Unable to verify UPI ID right now.',
+      };
+      if (seq === vpaCheckSeqRef.current) {
+        setVpaCheck(errRes);
+        setVpaStatus('invalid');
+      }
+      return errRes;
+    }
+  };
+
+  useEffect(() => {
+    const trimmed = vpaInput.trim();
+    if (!trimmed) {
+      vpaCheckSeqRef.current++;
+      setVpaStatus('idle');
+      setVpaCheck(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      runInlineUpiVerification(trimmed);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [vpaInput]);
+
   const handleInitiatePayment = async (method: 'UPI' | 'CARD') => {
     if (!order?.id || orderId === 'demo') {
       setSubmitError('Checkout order is not ready yet. Please refresh.');
       return;
     }
-    setSubmitting(true);
     setSubmitError('');
+
+    let resolvedVpa = vpaInput;
+    if (method === 'UPI' && vpaInput.trim().length > 0) {
+      if (vpaStatus === 'invalid') {
+        setSubmitError(vpaCheck?.message || 'Please enter a valid UPI ID before paying.');
+        return;
+      }
+      if (vpaStatus !== 'valid' || vpaCheck?.vpa !== vpaInput.trim()) {
+        const res = await runInlineUpiVerification(vpaInput.trim());
+        if (!res.valid) {
+          setSubmitError(res.message);
+          return;
+        }
+        resolvedVpa = res.vpa;
+      }
+    }
+
+    setSubmitting(true);
     const amountToPay = order.amount || 700000;
     try {
-      const payment = await createPayment(order.id, method, { vpa: vpaInput, amount: amountToPay });
+      const payment = await createPayment(order.id, method, { vpa: resolvedVpa, amount: amountToPay });
       setActivePayment(payment);
       if (typeof window !== 'undefined') {
         sessionStorage.setItem(`payment_${order.id}`, JSON.stringify(payment));
@@ -182,6 +263,42 @@ export default function MethodSelectionPage() {
               <button onClick={() => router.back()} className="text-gray-400 hover:text-gray-600 transition-colors">
                 <X className="w-5 h-5" />
               </button>
+            </div>
+
+            {/* Optional Customer Session Bar */}
+            <div className="mb-4 px-3 py-2 rounded-xl bg-slate-50 border border-gray-200 flex items-center justify-between text-[11px]">
+              {customerSession ? (
+                <>
+                  <span className="text-gray-700 font-medium truncate">
+                    Signed in as <strong className="text-gray-900">{customerSession.email}</strong>
+                  </span>
+                  <div className="flex items-center space-x-2 shrink-0 ml-2">
+                    <Link href="/account" className="text-blue-600 font-bold hover:underline">
+                      Account
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        logoutCustomer();
+                        setCustomerSessionState(null);
+                      }}
+                      className="text-gray-500 hover:text-rose-600 font-semibold"
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="text-gray-500">Paying as guest</span>
+                  <Link
+                    href={`/login?redirect=${encodeURIComponent(`/checkout/${orderId}`)}`}
+                    className="text-blue-600 font-bold hover:underline shrink-0"
+                  >
+                    Continue with Google
+                  </Link>
+                </>
+              )}
             </div>
 
             {/* Order Info */}
@@ -355,13 +472,41 @@ export default function MethodSelectionPage() {
               {/* Enter UPI ID / VPA */}
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1.5">Enter UPI ID / VPA</label>
-                <input
-                  type="text"
-                  value={vpaInput}
-                  onChange={(e) => setVpaInput(e.target.value)}
-                  placeholder="Ex: username@bank"
-                  className="w-full px-3.5 py-3 border border-gray-300 rounded-xl text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-transparent"
-                />
+                <div className="flex items-stretch space-x-2">
+                  <input
+                    type="text"
+                    value={vpaInput}
+                    onChange={(e) => {
+                      setVpaInput(e.target.value);
+                      setSubmitError('');
+                      setVpaStatus('idle');
+                      setVpaCheck(null);
+                    }}
+                    placeholder="Ex: username@okicici"
+                    className={`flex-1 px-3.5 py-3 border rounded-xl text-sm text-gray-900 focus:outline-none focus:ring-2 focus:border-transparent ${
+                      vpaStatus === 'valid'
+                        ? 'border-emerald-500 focus:ring-emerald-500'
+                        : vpaStatus === 'invalid'
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-gray-300 focus:ring-blue-600'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => runInlineUpiVerification(vpaInput)}
+                    className="px-3.5 py-2 border border-gray-300 hover:border-blue-500 text-xs font-bold text-gray-700 rounded-xl shrink-0"
+                  >
+                    {vpaStatus === 'checking' ? 'Checking...' : 'Verify'}
+                  </button>
+                </div>
+                {vpaStatus === 'valid' && vpaCheck && (
+                  <p className="mt-1.5 text-xs text-emerald-700 font-medium">
+                    Valid UPI ID{vpaCheck.pspName ? ` • ${vpaCheck.pspName}` : ''}
+                  </p>
+                )}
+                {vpaStatus === 'invalid' && vpaCheck && (
+                  <p className="mt-1.5 text-xs text-rose-700 font-medium">{vpaCheck.message}</p>
+                )}
                 <div className="flex items-center space-x-1 mt-2 text-[11px] text-gray-500">
                   <Lock className="w-3 h-3 text-gray-400" />
                   <span>Your connection is secure</span>
@@ -370,10 +515,13 @@ export default function MethodSelectionPage() {
             </div>
 
             {/* Bottom Sticky Blue Button */}
-            <div className="p-4 border-t border-gray-100 bg-white">
+            <div className="p-4 border-t border-gray-100 bg-white space-y-2">
+              {submitError && (
+                <p className="text-xs text-rose-600 font-medium">{submitError}</p>
+              )}
               <button
                 onClick={() => handleInitiatePayment('UPI')}
-                disabled={submitting}
+                disabled={submitting || vpaStatus === 'checking' || (vpaInput.trim().length > 0 && vpaStatus === 'invalid')}
                 className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors flex items-center justify-center space-x-2"
               >
                 <span>Pay {formattedAmountShort}</span>

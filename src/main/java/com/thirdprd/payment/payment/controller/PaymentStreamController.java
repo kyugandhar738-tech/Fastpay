@@ -48,13 +48,14 @@ public class PaymentStreamController {
             return pushNotificationService.subscribe(paymentId);
         }
 
-        if (checkoutTokenService != null) {
-            UUID orderId = paymentRepository != null
-                    ? paymentRepository.findById(paymentId).map(Payment::getOrderId).orElse(null)
-                    : null;
-            String effectiveToken = (headerToken != null && !headerToken.isBlank()) ? headerToken : queryToken;
-            checkoutTokenService.verifyPaymentAccess(effectiveToken, paymentId, orderId);
+        if (checkoutTokenService == null) {
+            throw new UnauthorizedException("Checkout session token verification is unavailable");
         }
+        UUID orderId = paymentRepository != null
+                ? paymentRepository.findById(paymentId).map(Payment::getOrderId).orElse(null)
+                : null;
+        String effectiveToken = (headerToken != null && !headerToken.isBlank()) ? headerToken : queryToken;
+        checkoutTokenService.verifyPaymentAccess(effectiveToken, paymentId, orderId);
         return pushNotificationService.subscribe(paymentId);
     }
 }

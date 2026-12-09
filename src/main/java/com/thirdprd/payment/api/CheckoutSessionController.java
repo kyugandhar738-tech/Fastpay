@@ -3,9 +3,11 @@ package com.thirdprd.payment.api;
 import com.thirdprd.payment.common.dto.ApiResponse;
 import com.thirdprd.payment.common.enums.ErrorCode;
 import com.thirdprd.payment.common.enums.OrderStatus;
+import com.thirdprd.payment.common.enums.PaymentStatus;
 import com.thirdprd.payment.common.exception.BusinessException;
 import com.thirdprd.payment.common.exception.ResourceNotFoundException;
 import com.thirdprd.payment.common.exception.UnauthorizedException;
+import com.thirdprd.payment.idempotency.service.IdempotencyService;
 import com.thirdprd.payment.merchant.entity.Merchant;
 import com.thirdprd.payment.merchant.repository.MerchantRepository;
 import com.thirdprd.payment.order.dto.CreateOrderRequest;
@@ -20,6 +22,7 @@ import com.thirdprd.payment.payment.repository.PaymentRepository;
 import com.thirdprd.payment.payment.service.PaymentService;
 import com.thirdprd.payment.paymentlink.entity.PaymentLink;
 import com.thirdprd.payment.paymentlink.repository.PaymentLinkRepository;
+import com.thirdprd.payment.provider.UpiValidationService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -48,6 +51,12 @@ public class CheckoutSessionController {
 
     @Autowired(required = false)
     private CheckoutTokenService checkoutTokenService;
+
+    @Autowired(required = false)
+    private IdempotencyService idempotencyService;
+
+    @Autowired(required = false)
+    private UpiValidationService upiValidationService;
 
     public CheckoutSessionController(OrderRepository orderRepository,
                                      OrderService orderService,
@@ -153,11 +162,11 @@ public class CheckoutSessionController {
     }
 
     @PostMapping("/payments")
-    public ResponseEntity<ApiResponse<PaymentResponse>> createPublicPayment(
+    public ResponseEntity<Object> createPublicPayment(
             Authentication authentication,
             @RequestHeader(value = "X-Checkout-Token", required = false) String checkoutToken,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
-            @Valid @RequestBody CreatePaymentRequest request) {
+            @Valid @RequestBody CreatePaymentRequest request) throws Exception {
         Order order = orderRepository.findById(request.getOrderId())
                 .orElseThrow(() -> new ResourceNotFoundException("Order", request.getOrderId()));
 
@@ -167,11 +176,41 @@ public class CheckoutSessionController {
                 ? idempotencyKey
                 : "chk_" + order.getId() + "_" + request.getMethod();
 
-        PaymentResponse created = sanitizePayment(paymentService.createPayment(order.getMerchantId(), effectiveKey, request));
-        if (checkoutTokenService != null && created.getId() != null) {
-            created.setCheckoutToken(checkoutTokenService.issueToken(order.getId(), created.getId()));
+        if (idempotencyService != null) {
+            return idempotencyService.executeIdempotent(
+                    order.getMerchantId(),
+                    effectiveKey,
+                    request,
+                    HttpStatus.CREATED,
+                    () -> paymentService.findByIdempotencyKey(order.getMerchantId(), effectiveKey)
+                            .filter(p -> p.getStatus() != PaymentStatus.PROCESSING)
+                            .map(p -> attachCheckoutTokenAndSanitize(order.getId(), p)),
+                    () -> attachCheckoutTokenAndSanitize(
+                            order.getId(),
+                            paymentService.createPayment(order.getMerchantId(), effectiveKey, request))
+            );
         }
+
+        PaymentResponse created = attachCheckoutTokenAndSanitize(
+                order.getId(),
+                paymentService.createPayment(order.getMerchantId(), effectiveKey, request));
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(created));
+    }
+
+    private PaymentResponse attachCheckoutTokenAndSanitize(UUID orderId, PaymentResponse payment) {
+        PaymentResponse sanitized = sanitizePayment(payment);
+        if (checkoutTokenService != null && sanitized.getId() != null) {
+            sanitized.setCheckoutToken(checkoutTokenService.issueToken(orderId, sanitized.getId()));
+        }
+        return sanitized;
+    }
+
+    @PostMapping("/upi/verify")
+    public ResponseEntity<ApiResponse<UpiValidationService.VpaVerificationResult>> verifyUpiVpa(
+            @RequestBody(required = false) Map<String, Object> request) {
+        String vpa = request != null && request.get("vpa") != null ? String.valueOf(request.get("vpa")) : "";
+        UpiValidationService validator = upiValidationService != null ? upiValidationService : new UpiValidationService();
+        return ResponseEntity.ok(ApiResponse.success(validator.verifyVpa(vpa)));
     }
 
     @GetMapping("/payments/{paymentId}")
@@ -195,9 +234,10 @@ public class CheckoutSessionController {
             }
             return;
         }
-        if (checkoutTokenService != null) {
-            checkoutTokenService.verifyOrderAccess(checkoutToken, order.getId());
+        if (checkoutTokenService == null) {
+            throw new UnauthorizedException("Checkout session token verification is unavailable");
         }
+        checkoutTokenService.verifyOrderAccess(checkoutToken, order.getId());
     }
 
     private void verifyPaymentAuthorization(Authentication authentication, String checkoutToken, Payment payment) {
@@ -207,9 +247,10 @@ public class CheckoutSessionController {
             }
             return;
         }
-        if (checkoutTokenService != null) {
-            checkoutTokenService.verifyPaymentAccess(checkoutToken, payment.getId(), payment.getOrderId());
+        if (checkoutTokenService == null) {
+            throw new UnauthorizedException("Checkout session token verification is unavailable");
         }
+        checkoutTokenService.verifyPaymentAccess(checkoutToken, payment.getId(), payment.getOrderId());
     }
 
     private UUID resolveDemoMerchantId() {

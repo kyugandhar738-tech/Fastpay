@@ -1,5 +1,6 @@
 package com.thirdprd.payment.api;
 
+import com.thirdprd.payment.common.dto.ApiResponse;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -13,7 +14,7 @@ import java.util.Map;
 public class PaymentMethodsController {
 
     @GetMapping("/netbanking")
-    public ResponseEntity<Map<String, Object>> getNetbankingBanks() {
+    public ResponseEntity<ApiResponse<Map<String, String>>> getNetbankingBanks() {
         Map<String, String> banks = new LinkedHashMap<>();
         
         // All Registered Public, Private, Small Finance, Payments & Foreign Banks in India
@@ -75,10 +76,6 @@ public class PaymentMethodsController {
         banks.put("BOFA", "Bank of America");
         banks.put("SBM", "State Bank of Mauritius");
 
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("success", true);
-        response.put("data", banks);
-
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(ApiResponse.success(banks));
     }
 }

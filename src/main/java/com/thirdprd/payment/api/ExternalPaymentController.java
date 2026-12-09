@@ -2,12 +2,14 @@ package com.thirdprd.payment.api;
 
 import com.thirdprd.payment.api.dto.ExternalPaymentCreateRequest;
 import com.thirdprd.payment.api.dto.ExternalPaymentResponse;
+import com.thirdprd.payment.common.dto.ApiResponse;
 import com.thirdprd.payment.payment.dto.CreatePaymentRequest;
 import com.thirdprd.payment.payment.dto.PaymentResponse;
 import com.thirdprd.payment.payment.entity.Payment;
 import com.thirdprd.payment.payment.repository.PaymentRepository;
 import com.thirdprd.payment.payment.service.PaymentService;
 import com.thirdprd.payment.provider.config.RazorpayConfig;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -43,18 +45,14 @@ public class ExternalPaymentController {
     public ResponseEntity<?> createExternalPayment(
             Authentication authentication,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKeyHeader,
-            @RequestBody ExternalPaymentCreateRequest request) {
+            @Valid @RequestBody ExternalPaymentCreateRequest request) {
         if (authentication == null || !(authentication.getPrincipal() instanceof UUID authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(java.util.Map.of(
-                    "error", "UNAUTHORIZED",
-                    "message", "Valid merchant authentication is required"
-            ));
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(ApiResponse.error("UNAUTHORIZED", "Valid merchant authentication is required"));
         }
         if (request.getMerchantId() != null && !request.getMerchantId().equals(authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(java.util.Map.of(
-                    "error", "FORBIDDEN",
-                    "message", "Cannot create payment for another merchant"
-            ));
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.error("FORBIDDEN", "Cannot create payment for another merchant"));
         }
         request.setMerchantId(authMerchantId);
         return createExternalPayment(idempotencyKeyHeader, request);
@@ -70,34 +68,26 @@ public class ExternalPaymentController {
 
         // Validation C006: Missing idempotency key
         if (effectiveKey == null || effectiveKey.isBlank()) {
-            return ResponseEntity.badRequest().body(java.util.Map.of(
-                    "error", "MISSING_IDEMPOTENCY_KEY",
-                    "message", "Idempotency key is required"
-            ));
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("MISSING_IDEMPOTENCY_KEY", "Idempotency key is required"));
         }
 
         // Validation C007 & C008: Zero or negative amount
         if (request.getAmount() == null || request.getAmount() <= 0) {
-            return ResponseEntity.badRequest().body(java.util.Map.of(
-                    "error", "INVALID_AMOUNT",
-                    "message", "Amount must be strictly greater than 0"
-            ));
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("INVALID_AMOUNT", "Amount must be strictly greater than 0"));
         }
 
         // Validation C009: Unsupported currency
         if (request.getCurrency() != null && !request.getCurrency().equalsIgnoreCase("INR")) {
-            return ResponseEntity.badRequest().body(java.util.Map.of(
-                    "error", "UNSUPPORTED_CURRENCY",
-                    "message", "Only INR currency is supported"
-            ));
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("UNSUPPORTED_CURRENCY", "Only INR currency is supported"));
         }
 
         // Validation C010: Missing customer ID
         if (request.getCustomerId() == null || request.getCustomerId().isBlank()) {
-            return ResponseEntity.badRequest().body(java.util.Map.of(
-                    "error", "MISSING_CUSTOMER_ID",
-                    "message", "Customer ID is required"
-            ));
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("MISSING_CUSTOMER_ID", "Customer ID is required"));
         }
 
         // Resolve or create merchant
@@ -132,17 +122,13 @@ public class ExternalPaymentController {
             Payment existing = existingPaymentOpt.get();
             // Validation C005: Same idempotency key with different amount -> 409 Conflict
             if (!existing.getAmount().equals(request.getAmount())) {
-                return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of(
-                        "error", "IDEMPOTENCY_CONFLICT",
-                        "message", "Idempotency key already used with different payload amount"
-                ));
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(ApiResponse.error("IDEMPOTENCY_CONFLICT", "Idempotency key already used with different payload amount"));
             }
             existing = paymentService.awaitSettledOrLatestPayment(merchantId, effectiveKey, existing, 5000L);
             if (existing.getStatus() == com.thirdprd.payment.common.enums.PaymentStatus.PROCESSING) {
-                return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of(
-                        "error", "IDEMPOTENCY_IN_PROGRESS",
-                        "message", "A payment request with this idempotency key is currently processing"
-                ));
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(ApiResponse.error("IDEMPOTENCY_IN_PROGRESS", "A payment request with this idempotency key is currently processing"));
             }
             int attempts = attemptRepository != null ? (int) attemptRepository.countByPaymentId(existing.getId()) : 1;
             ExternalPaymentResponse cachedResp = mapToExternalResponse(existing, attempts);
@@ -225,10 +211,8 @@ public class ExternalPaymentController {
         }
 
         if (externalResponse.getStatus() == com.thirdprd.payment.common.enums.PaymentStatus.PROCESSING) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(java.util.Map.of(
-                    "error", "IDEMPOTENCY_IN_PROGRESS",
-                    "message", "A payment request with this idempotency key is currently processing"
-            ));
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error("IDEMPOTENCY_IN_PROGRESS", "A payment request with this idempotency key is currently processing"));
         }
 
         return ResponseEntity.status(HttpStatus.CREATED).body(externalResponse);
@@ -256,16 +240,18 @@ public class ExternalPaymentController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<ExternalPaymentResponse> getExternalPayment(
+    public ResponseEntity<?> getExternalPayment(
             Authentication authentication,
             @PathVariable UUID id) {
         Payment payment = paymentRepository.findById(id).orElse(null);
         if (payment == null) {
-            return ResponseEntity.notFound().build();
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiResponse.error("RESOURCE_NOT_FOUND", "Payment not found: " + id));
         }
         if (authentication != null && authentication.getPrincipal() instanceof UUID authMerchantId
                 && !authMerchantId.equals(payment.getMerchantId())) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.error("FORBIDDEN", "Cannot access another merchant's payment"));
         }
         return getExternalPayment(id);
     }
@@ -290,15 +276,17 @@ public class ExternalPaymentController {
     }
 
     @GetMapping
-    public ResponseEntity<List<ExternalPaymentResponse>> getAllPayments(
+    public ResponseEntity<?> getAllPayments(
             Authentication authentication,
             @RequestParam(required = false) UUID merchantId,
             @RequestParam(required = false) String status) {
         if (authentication == null || !(authentication.getPrincipal() instanceof UUID authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(ApiResponse.error("UNAUTHORIZED", "Valid merchant authentication is required"));
         }
         if (merchantId != null && !merchantId.equals(authMerchantId)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.error("FORBIDDEN", "Cannot list payments for another merchant"));
         }
         return getAllPayments(authMerchantId, status);
     }

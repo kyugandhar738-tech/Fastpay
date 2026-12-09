@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import MethodSelectionPage from '../app/checkout/[orderId]/page';
 import UpiPaymentPage from '../app/checkout/[orderId]/upi/page';
 import CardPaymentPage from '../app/checkout/[orderId]/card/page';
@@ -63,6 +63,89 @@ describe('FastPay Customer Frontend — Screen Component Tests', () => {
     expect(screen.getByText('Google Pay')).toBeInTheDocument();
     expect(screen.getByText('PhonePe')).toBeInTheDocument();
     expect(screen.getAllByText('BHIM').length).toBeGreaterThan(0);
+  });
+
+  test('UPI screen verifies valid UPI ID and shows PSP badge', async () => {
+    global.fetch = jest.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes('/api/v1/checkout-session/upi/verify')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            success: true,
+            data: {
+              valid: true,
+              vpa: 'customer@okhdfcbank',
+              pspName: 'Google Pay (HDFC Bank)',
+              accountHolderName: 'Customer',
+              message: 'UPI ID verified (Google Pay (HDFC Bank))',
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          success: true,
+          data: { id: 'ord_test_123', amount: 700000, currency: 'INR', status: 'CREATED', checkoutToken: 'tok_test_123' },
+        }),
+      };
+    }) as any;
+
+    render(<UpiPaymentPage />);
+    const input = await screen.findByLabelText('Enter UPI ID / VPA');
+    fireEvent.change(input, { target: { value: 'customer@okhdfcbank' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+
+    expect(await screen.findByText(/Valid UPI ID • Google Pay \(HDFC Bank\)/i)).toBeInTheDocument();
+  });
+
+  test('UPI screen rejects invalid UPI ID and blocks payment submission', async () => {
+    const fetchMock = jest.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes('/api/v1/checkout-session/upi/verify')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            success: true,
+            data: {
+              valid: false,
+              vpa: 'bad_upi',
+              errorCode: 'INVALID_VPA_FORMAT',
+              message: 'Invalid UPI ID format. Expected format: username@bank (for example: name@okicici).',
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          success: true,
+          data: { id: 'ord_test_123', amount: 700000, currency: 'INR', status: 'CREATED', checkoutToken: 'tok_test_123' },
+        }),
+      };
+    });
+    global.fetch = fetchMock as any;
+
+    render(<UpiPaymentPage />);
+    const input = await screen.findByLabelText('Enter UPI ID / VPA');
+    fireEvent.change(input, { target: { value: 'bad_upi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+
+    expect(await screen.findByText(/Invalid UPI ID format/i)).toBeInTheDocument();
+
+    const payButton = screen.getByRole('button', { name: /Pay /i });
+    expect(payButton).toBeDisabled();
+    fireEvent.click(payButton);
+
+    await waitFor(() => {
+      const paymentPostCalls = fetchMock.mock.calls.filter(
+        (c) => String(c[0]).includes('/payments') && (c[1]?.method || 'GET').toUpperCase() === 'POST'
+      );
+      expect(paymentPostCalls.length).toBe(0);
+    });
   });
 
 

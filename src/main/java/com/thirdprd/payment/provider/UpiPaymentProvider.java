@@ -16,14 +16,13 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Base64;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 @Component
 public class UpiPaymentProvider implements PaymentProvider {
 
     private static final Logger log = LoggerFactory.getLogger(UpiPaymentProvider.class);
 
-    private static final Pattern VPA_PATTERN = Pattern.compile("^[a-zA-Z0-9.\\-_]{2,256}@[a-zA-Z]{2,64}$");
+    private final UpiValidationService upiValidationService;
 
     @Value("${payment.upi.simulated-delay-ms:0}")
     private long simulatedDelayMs;
@@ -35,9 +34,11 @@ public class UpiPaymentProvider implements PaymentProvider {
     private String merchantName;
 
     public UpiPaymentProvider() {
+        this.upiValidationService = new UpiValidationService();
     }
 
     public UpiPaymentProvider(long simulatedDelayMs, String merchantVpa, String merchantName) {
+        this.upiValidationService = new UpiValidationService();
         this.simulatedDelayMs = simulatedDelayMs;
         this.merchantVpa = merchantVpa != null ? merchantVpa : "merchant@fastpay";
         this.merchantName = merchantName != null ? merchantName : "FastPay Store";
@@ -60,22 +61,24 @@ public class UpiPaymentProvider implements PaymentProvider {
         boolean isCollectFlow = "collect".equalsIgnoreCase(upiFlow) || (customerVpa != null && !customerVpa.isBlank());
 
         if (isCollectFlow) {
-            // Collect Flow: validate VPA format
-            if (customerVpa == null || customerVpa.isBlank() || !validateVpa(customerVpa)) {
-                log.warn("UPI Collect Flow rejected: malformed VPA format '{}'", customerVpa);
+            // Collect Flow: validate VPA format and handle
+            UpiValidationService.VpaVerificationResult vpaResult = upiValidationService.verifyVpa(customerVpa);
+            if (!vpaResult.isValid()) {
+                log.warn("UPI Collect Flow rejected: invalid VPA '{}' ({})", customerVpa, vpaResult.getErrorCode());
                 return ProviderResponse.builder()
                         .success(false)
                         .providerName(getProviderName())
                         .errorCode("INVALID_VPA")
-                        .errorDescription("Malformed Virtual Payment Address (VPA) format. Expected format: user@bank")
+                        .errorDescription("Malformed Virtual Payment Address (VPA) format. Expected format: user@bank. " + vpaResult.getMessage())
                         .build();
             }
 
+            String validatedVpa = vpaResult.getVpa();
             String upiRef = generateUpiRefId();
             simulateApprovalDelay();
 
             String providerPaymentId = "pay_upi_col_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-            log.info("UPI Collect request initiated successfully for VPA: {}, upiRef: {}", customerVpa, upiRef);
+            log.info("UPI Collect request initiated successfully for VPA: {}, upiRef: {}", validatedVpa, upiRef);
 
             return ProviderResponse.builder()
                     .success(true)
@@ -83,7 +86,7 @@ public class UpiPaymentProvider implements PaymentProvider {
                     .providerName(getProviderName())
                     .status(PaymentStatus.PENDING)
                     .upiReferenceId(upiRef)
-                    .vpa(customerVpa)
+                    .vpa(validatedVpa)
                     .build();
         }
 
@@ -107,8 +110,7 @@ public class UpiPaymentProvider implements PaymentProvider {
     }
 
     public boolean validateVpa(String vpa) {
-        if (vpa == null || vpa.isBlank()) return false;
-        return VPA_PATTERN.matcher(vpa.trim()).matches();
+        return upiValidationService.isValidVpa(vpa);
     }
 
     public String generateIntentUri(Long amountPaise, String transactionRef) {

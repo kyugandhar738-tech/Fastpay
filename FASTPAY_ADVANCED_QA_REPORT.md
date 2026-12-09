@@ -180,3 +180,21 @@ Per [FASTPAY_BACKEND_QA_REPORT.md](file:///c:/Users/ilove/OneDrive/Desktop/razor
 1. **Financial Core Is Concurrency-Safe Under Test Profile:** Live parallel stress probes proved single-charge idempotency across 8 duplicate-key threads (`ADV-01A`), single-winner order locking across 6 competing keys (`ADV-01B`), strict cumulative refund capping across 5 parallel refund requests (`ADV-02A`), accurate fee/GST net ledger balance math (`ADV-01-LEDGER`, `ADV-01C`), zero cross-tenant leakage across payments/refunds/ledger/settlements (`ADV-05`), and RBAC enforcement against privilege escalation (`ADV-REG-A`, `ADV-10-ROLE-ESC`).
 2. **Global Exception Handling & Input Validation Need Hardening:** `GlobalExceptionHandler` converts column overflows (`BUG-ADV-01`) and unsupported HTTP verbs, malformed JSON, and bad UUIDs (`BUG-ADV-02` / `BUG-QA-02`) into misleading `409` or `500` responses instead of accurate `400` / `405` statuses.
 3. **External Infrastructure Verification Remains Blocked Locally:** Live PostgreSQL (`5432`), Redis (`6379`), RabbitMQ (`5672`), Elasticsearch (`9200`), Flyway migrations (`flyway.enabled: false` in `test`), live MySQL (`3306`) writes, and live PSP sandboxes (`Razorpay`, `Cashfree`) require a live Docker/staging environment to transition from `BLOCKED` / `NOT TESTED` to verified `PASS`.
+
+---
+
+## 6. Post-Remediation Verification & Updated Defect Disposition
+
+### 6.1 Post-Fix Defect Resolution Table
+
+| Finding ID | Resolution Status | Implemented Fix & Verification Result |
+|---|---|---|
+| **`BUG-ADV-01`** | **FIXED & VERIFIED** | Added `@Size(max = 100)` validation on `CreateOrderRequest.receipt`, defensive `receipt.length() > 100` check in `OrderService.createOrder`, and truncation-aware `400 BAD_REQUEST` discrimination in `GlobalExceptionHandler.handleDataIntegrityViolationException`. Verified in `Phase2InputValidationIntegrationTest` (`2/2` passed, exit `0`). |
+| **`BUG-ADV-02`** | **FIXED & VERIFIED** | Added `HttpRequestMethodNotSupportedException` handler returning HTTP `405 METHOD_NOT_ALLOWED` + `Allow` header in `GlobalExceptionHandler.java`. Verified on `DELETE /api/v1/ledger` and `GET /api/v1/merchant/login` in `GlobalExceptionHandlerIntegrationTest` (`3/3` passed, exit `0`). |
+| **`BUG-ADV-03`** | **MITIGATED & VERIFIED (ADR-02)** | Consolidated `CashfreeProvider` registration onto `ProviderRouter`'s single `CircuitBreakerRegistry` and `RetryRegistry`, enabled `permittedNumberOfCallsInHalfOpenState(2)` and `automaticTransitionFromOpenToHalfOpenEnabled(true)`, documented why `ProviderRouter` and `ProviderHealthEngine` maintain separate registries (`ADR-02` in `docs/ARCHITECTURE.md` — avoiding double-counting and preserving `UNKNOWN` timeout verification without blind annotations), and verified `CLOSED -> OPEN -> HALF_OPEN -> CLOSED` transitions in `ProviderRouterTest` (`5/5` passed) and `ProviderFailoverIntegrationTest` (`1/1` passed, exit `0`). |
+| **`BUG-ADV-04`** | **VERIFIED FAIL-CLOSED (Operational Guard)** | Confirmed intentional fail-closed rejection of placeholder Razorpay webhook secrets; explicit real secrets pass `WebhookIntegrationTest` (`4/4` passed). |
+| **Newly Discovered & Resolved During Remediation** | **FIXED & VERIFIED** | (1) `@JsonIgnoreProperties(ignoreUnknown = false)` alone is bypassed under Spring Boot's `FAIL_ON_UNKNOWN_PROPERTIES=false`; resolved via `@JsonAnySetter` + `@AssertTrue` on `CreatePaymentRequest`. (2) `ProviderRouter`'s `isProviderAvailable` previously blocked automatic `OPEN -> HALF_OPEN` recovery; fixed with `automaticTransitionFromOpenToHalfOpenEnabled(true)`. (3) `RoutingRulesController` contained legacy raw `Map.of("error", ...)` responses; aligned to `ApiResponse.error(...)`. |
+
+### 6.2 Final Verification Runs (Post-Phase 5)
+- **Full Maven Suite (`mvn test "-Dspring.profiles.active=test"`):** `Tests run: 218, Failures: 0, Errors: 0, Skipped: 0`, Total time `01:16 min`, Exit code `0` (`BUILD SUCCESS`).
+- **Concurrency & Ledger Regression Suite (`mvn test "-Dspring.profiles.active=test" "-Dtest=IdempotencyComprehensiveIntegrationTest,IdempotencyConcurrencyIntegrationTest,IdempotencyLockInterruptIntegrationTest,RefundComprehensiveIntegrationTest,LedgerComprehensiveIntegrationTest"`):** `Tests run: 11, Failures: 0, Errors: 0, Skipped: 0`, Total time `42.211 s`, Exit code `0` (`BUILD SUCCESS`).

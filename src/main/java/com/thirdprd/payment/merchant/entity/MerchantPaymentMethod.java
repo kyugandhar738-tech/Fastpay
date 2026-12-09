@@ -23,7 +23,7 @@ public class MerchantPaymentMethod {
     @Column(nullable = false, length = 20)
     private String status = "ENABLED";
 
-    @Column(columnDefinition = "TEXT")
+    @Column(columnDefinition = "JSONB")
     private String configuration;
 
     @Column(name = "created_at", nullable = false, updatable = false)

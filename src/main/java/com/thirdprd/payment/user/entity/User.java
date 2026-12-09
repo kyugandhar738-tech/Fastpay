@@ -26,8 +26,17 @@ public class User {
     @Column(nullable = false)
     private String role = "OWNER";
 
+    @Column(name = "job_title", length = 120)
+    private String jobTitle = "Owner";
+
     @Column(name = "is_active", nullable = false)
     private Boolean isActive = true;
+
+    @Column(name = "two_factor_enabled", nullable = false)
+    private Boolean twoFactorEnabled = false;
+
+    @Column(name = "password_updated_at")
+    private Instant passwordUpdatedAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
@@ -44,9 +53,18 @@ public class User {
         this.name = name;
         this.phone = phone;
         this.role = role != null ? role : "OWNER";
+        this.jobTitle = "Owner";
         this.isActive = isActive != null ? isActive : true;
-        this.createdAt = createdAt != null ? createdAt : Instant.now();
-        this.updatedAt = updatedAt != null ? updatedAt : Instant.now();
+        this.twoFactorEnabled = false;
+        Instant now = Instant.now();
+        this.createdAt = createdAt != null ? createdAt : now;
+        this.updatedAt = updatedAt != null ? updatedAt : now;
+        this.passwordUpdatedAt = this.createdAt;
+    }
+
+    @PreUpdate
+    public void onUpdate() {
+        this.updatedAt = Instant.now();
     }
 
     public UUID getId() { return id; }
@@ -67,8 +85,17 @@ public class User {
     public String getRole() { return role; }
     public void setRole(String role) { this.role = role; }
 
+    public String getJobTitle() { return jobTitle; }
+    public void setJobTitle(String jobTitle) { this.jobTitle = jobTitle; }
+
     public Boolean getIsActive() { return isActive; }
     public void setIsActive(Boolean isActive) { this.isActive = isActive; }
+
+    public Boolean getTwoFactorEnabled() { return twoFactorEnabled; }
+    public void setTwoFactorEnabled(Boolean twoFactorEnabled) { this.twoFactorEnabled = twoFactorEnabled; }
+
+    public Instant getPasswordUpdatedAt() { return passwordUpdatedAt; }
+    public void setPasswordUpdatedAt(Instant passwordUpdatedAt) { this.passwordUpdatedAt = passwordUpdatedAt; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
@@ -87,7 +114,9 @@ public class User {
         private String name;
         private String phone;
         private String role = "OWNER";
+        private String jobTitle = "Owner";
         private Boolean isActive = true;
+        private Boolean twoFactorEnabled = false;
 
         public UserBuilder id(UUID id) { this.id = id; return this; }
         public UserBuilder email(String email) { this.email = email; return this; }
@@ -95,10 +124,15 @@ public class User {
         public UserBuilder name(String name) { this.name = name; return this; }
         public UserBuilder phone(String phone) { this.phone = phone; return this; }
         public UserBuilder role(String role) { this.role = role; return this; }
+        public UserBuilder jobTitle(String jobTitle) { this.jobTitle = jobTitle; return this; }
         public UserBuilder isActive(Boolean isActive) { this.isActive = isActive; return this; }
+        public UserBuilder twoFactorEnabled(Boolean twoFactorEnabled) { this.twoFactorEnabled = twoFactorEnabled; return this; }
 
         public User build() {
-            return new User(id, email, passwordHash, name, phone, role, isActive, Instant.now(), Instant.now());
+            User u = new User(id, email, passwordHash, name, phone, role, isActive, Instant.now(), Instant.now());
+            u.setJobTitle(jobTitle != null ? jobTitle : "Owner");
+            u.setTwoFactorEnabled(twoFactorEnabled != null ? twoFactorEnabled : false);
+            return u;
         }
     }
 }

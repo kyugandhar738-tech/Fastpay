@@ -65,6 +65,13 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(ErrorCode.IDEMPOTENCY_CONFLICT.name(), ex.getMessage()));
     }
 
+    @ExceptionHandler(AccountConflictException.class)
+    public ResponseEntity<ApiResponse<Object>> handleAccountConflictException(AccountConflictException ex) {
+        log.warn("Account Conflict Exception: {} - {}", ex.getCode(), ex.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error(ex.getCode(), ex.getMessage()));
+    }
+
     @ExceptionHandler(ServiceUnavailableException.class)
     public ResponseEntity<ApiResponse<Object>> handleServiceUnavailableException(ServiceUnavailableException ex) {
         log.warn("Service Unavailable Exception: {}", ex.getMessage());
