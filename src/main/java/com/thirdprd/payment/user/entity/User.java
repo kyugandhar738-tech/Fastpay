@@ -15,7 +15,7 @@ public class User {
     @Column(nullable = false, unique = true)
     private String email;
 
-    @Column(name = "password_hash", nullable = false)
+    @Column(name = "password_hash")
     private String passwordHash;
 
     @Column(nullable = false)
@@ -28,6 +28,18 @@ public class User {
 
     @Column(name = "job_title", length = 120)
     private String jobTitle = "Owner";
+
+    @Column(name = "google_sub", unique = true)
+    private String googleSub;
+
+    @Column(name = "auth_provider", nullable = false, length = 30)
+    private String authProvider = "LOCAL";
+
+    @Column(name = "is_email_verified", nullable = false)
+    private Boolean emailVerified = false;
+
+    @Column(name = "profile_picture_url", columnDefinition = "TEXT")
+    private String profilePictureUrl;
 
     @Column(name = "is_active", nullable = false)
     private Boolean isActive = true;
@@ -54,6 +66,8 @@ public class User {
         this.phone = phone;
         this.role = role != null ? role : "OWNER";
         this.jobTitle = "Owner";
+        this.authProvider = "LOCAL";
+        this.emailVerified = false;
         this.isActive = isActive != null ? isActive : true;
         this.twoFactorEnabled = false;
         Instant now = Instant.now();
@@ -88,6 +102,18 @@ public class User {
     public String getJobTitle() { return jobTitle; }
     public void setJobTitle(String jobTitle) { this.jobTitle = jobTitle; }
 
+    public String getGoogleSub() { return googleSub; }
+    public void setGoogleSub(String googleSub) { this.googleSub = googleSub; }
+
+    public String getAuthProvider() { return authProvider; }
+    public void setAuthProvider(String authProvider) { this.authProvider = authProvider; }
+
+    public Boolean getEmailVerified() { return emailVerified; }
+    public void setEmailVerified(Boolean emailVerified) { this.emailVerified = emailVerified; }
+
+    public String getProfilePictureUrl() { return profilePictureUrl; }
+    public void setProfilePictureUrl(String profilePictureUrl) { this.profilePictureUrl = profilePictureUrl; }
+
     public Boolean getIsActive() { return isActive; }
     public void setIsActive(Boolean isActive) { this.isActive = isActive; }
 
@@ -115,6 +141,10 @@ public class User {
         private String phone;
         private String role = "OWNER";
         private String jobTitle = "Owner";
+        private String googleSub;
+        private String authProvider = "LOCAL";
+        private Boolean emailVerified = false;
+        private String profilePictureUrl;
         private Boolean isActive = true;
         private Boolean twoFactorEnabled = false;
 
@@ -125,12 +155,20 @@ public class User {
         public UserBuilder phone(String phone) { this.phone = phone; return this; }
         public UserBuilder role(String role) { this.role = role; return this; }
         public UserBuilder jobTitle(String jobTitle) { this.jobTitle = jobTitle; return this; }
+        public UserBuilder googleSub(String googleSub) { this.googleSub = googleSub; return this; }
+        public UserBuilder authProvider(String authProvider) { this.authProvider = authProvider; return this; }
+        public UserBuilder emailVerified(Boolean emailVerified) { this.emailVerified = emailVerified; return this; }
+        public UserBuilder profilePictureUrl(String profilePictureUrl) { this.profilePictureUrl = profilePictureUrl; return this; }
         public UserBuilder isActive(Boolean isActive) { this.isActive = isActive; return this; }
         public UserBuilder twoFactorEnabled(Boolean twoFactorEnabled) { this.twoFactorEnabled = twoFactorEnabled; return this; }
 
         public User build() {
             User u = new User(id, email, passwordHash, name, phone, role, isActive, Instant.now(), Instant.now());
             u.setJobTitle(jobTitle != null ? jobTitle : "Owner");
+            u.setGoogleSub(googleSub);
+            u.setAuthProvider(authProvider != null ? authProvider : "LOCAL");
+            u.setEmailVerified(emailVerified != null ? emailVerified : false);
+            u.setProfilePictureUrl(profilePictureUrl);
             u.setTwoFactorEnabled(twoFactorEnabled != null ? twoFactorEnabled : false);
             return u;
         }

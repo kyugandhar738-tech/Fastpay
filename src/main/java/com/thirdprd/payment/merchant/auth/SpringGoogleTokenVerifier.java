@@ -1,4 +1,4 @@
-package com.thirdprd.payment.customer.auth;
+package com.thirdprd.payment.merchant.auth;
 
 import com.thirdprd.payment.common.exception.ServiceUnavailableException;
 import com.thirdprd.payment.common.exception.UnauthorizedException;
@@ -54,9 +54,6 @@ public class SpringGoogleTokenVerifier implements GoogleTokenVerifier {
                 : "https://www.googleapis.com/oauth2/v3/certs";
     }
 
-    /**
-     * Package-private constructor for unit/integration tests injecting a NimbusJwtDecoder backed by a test RSA key.
-     */
     SpringGoogleTokenVerifier(String clientId, JwtDecoder customDecoder) {
         this(clientId, customDecoder, null);
     }

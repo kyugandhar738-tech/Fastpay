@@ -1,4 +1,4 @@
-package com.thirdprd.payment.customer.auth;
+package com.thirdprd.payment.merchant.auth;
 
 /**
  * Verified identity claims extracted strictly from a validated Google OIDC ID token.

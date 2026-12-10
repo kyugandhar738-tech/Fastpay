@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { FastPayLogo } from '../../components/FastPayLogo';
+import { GoogleSignInButton } from '../../components/GoogleSignInButton';
 import { Rocket, ArrowRight, Lock } from 'lucide-react';
 
 export default function OnboardingWelcomePage() {
@@ -102,14 +103,24 @@ export default function OnboardingWelcomePage() {
             </p>
           </div>
 
-          <div>
+          <div className="max-w-xs mx-auto space-y-3">
             <button
               onClick={() => router.push('/onboarding/business')}
-              className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-colors inline-flex items-center space-x-2"
+              className="w-full px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-colors inline-flex items-center justify-center space-x-2"
             >
               <span>Start setup</span>
               <ArrowRight className="w-4 h-4" />
             </button>
+
+            <div className="relative flex items-center justify-center py-1">
+              <div className="border-t border-gray-200 w-full"></div>
+              <span className="bg-slate-50 px-3 text-[11px] font-medium text-gray-400">
+                or
+              </span>
+              <div className="border-t border-gray-200 w-full"></div>
+            </div>
+
+            <GoogleSignInButton text="signup_with" redirectTo="/dashboard" />
           </div>
 
           <div className="flex items-center justify-center space-x-1.5 text-[11px] text-gray-400 pt-4">

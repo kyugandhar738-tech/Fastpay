@@ -71,33 +71,6 @@ public class JwtService {
         }
     }
 
-    public String generateCustomerToken(UUID customerId, String email, String name, String authProvider) {
-        long now = System.currentTimeMillis();
-        long exp = now + EXPIRATION_MS;
-
-        Map<String, Object> header = Map.of("alg", "HS256", "typ", "JWT");
-        Map<String, Object> payload = new java.util.LinkedHashMap<>();
-        payload.put("tokenType", "CUSTOMER");
-        payload.put("customerId", customerId.toString());
-        payload.put("email", email != null ? email : "");
-        payload.put("name", name != null ? name : "FastPay Customer");
-        payload.put("authProvider", authProvider != null ? authProvider : "LOCAL");
-        payload.put("role", "CUSTOMER");
-        payload.put("iat", now / 1000);
-        payload.put("exp", exp / 1000);
-
-        try {
-            String headerB64 = encodeBase64(objectMapper.writeValueAsString(header));
-            String payloadB64 = encodeBase64(objectMapper.writeValueAsString(payload));
-            String content = headerB64 + "." + payloadB64;
-            String signature = hmacSha256(content, secret);
-
-            return content + "." + signature;
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to generate customer JWT token", e);
-        }
-    }
-
     public boolean validateToken(String token) {
         if (token == null || token.isBlank()) return false;
         String[] parts = token.split("\\.");
@@ -156,34 +129,6 @@ public class JwtService {
             return role != null ? role.toString() : "MERCHANT";
         } catch (Exception e) {
             return "MERCHANT";
-        }
-    }
-
-    public boolean isCustomerToken(String token) {
-        try {
-            String[] parts = token.split("\\.");
-            if (parts.length < 2) return false;
-            String payloadJson = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
-            Map<?, ?> payload = objectMapper.readValue(payloadJson, Map.class);
-            Object tokenType = payload.get("tokenType");
-            Object role = payload.get("role");
-            Object customerId = payload.get("customerId");
-            return customerId != null
-                    && ("CUSTOMER".equalsIgnoreCase(String.valueOf(tokenType))
-                    || "CUSTOMER".equalsIgnoreCase(String.valueOf(role)));
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    public String getCustomerIdFromToken(String token) {
-        try {
-            String[] parts = token.split("\\.");
-            String payloadJson = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
-            Map<?, ?> payload = objectMapper.readValue(payloadJson, Map.class);
-            return payload.get("customerId") != null ? String.valueOf(payload.get("customerId")) : null;
-        } catch (Exception e) {
-            return null;
         }
     }
 

@@ -27,8 +27,8 @@ import {
 } from '../../lib/api';
 import { logoutMerchant } from '../../lib/auth';
 
-function formatRelativeTime(isoDate?: string): string {
-  if (!isoDate) return 'Recently';
+function formatRelativeTime(isoDate?: string | null): string {
+  if (!isoDate) return 'Not set';
   const ts = new Date(isoDate).getTime();
   if (isNaN(ts)) return 'Recently';
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -103,9 +103,16 @@ export default function ProfilePage() {
     }
 
     setPasswordSaving(true);
+    const hasExistingPassword = profile?.hasPassword !== false;
     try {
-      const res = await changeMerchantPassword({ currentPassword, newPassword, confirmPassword });
-      setProfile((prev) => (prev ? { ...prev, passwordUpdatedAt: res.passwordUpdatedAt } : prev));
+      const res = await changeMerchantPassword({
+        ...(hasExistingPassword ? { currentPassword } : {}),
+        newPassword,
+        confirmPassword,
+      });
+      setProfile((prev) =>
+        prev ? { ...prev, hasPassword: true, passwordUpdatedAt: res.passwordUpdatedAt } : prev
+      );
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -179,7 +186,12 @@ export default function ProfilePage() {
     }
     setDeleting(true);
     try {
-      await deleteMerchantAccount(deletePassword);
+      const hasExistingPassword = profile?.hasPassword !== false;
+      await deleteMerchantAccount(
+        hasExistingPassword
+          ? deletePassword
+          : { confirmText: deleteConfirmText.trim().toUpperCase() }
+      );
       logoutMerchant();
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Failed to delete account.' });
@@ -303,7 +315,9 @@ export default function ProfilePage() {
                   <div>
                     <p className="font-bold text-xs text-gray-900">Password</p>
                     <p className="text-[11px] text-gray-400 mt-0.5">
-                      Last updated: {formatRelativeTime(profile.passwordUpdatedAt)}
+                      {profile.hasPassword === false
+                        ? 'Signed in with Google — no local password set yet'
+                        : `Last updated: ${formatRelativeTime(profile.passwordUpdatedAt)}`}
                     </p>
                   </div>
                   <button
@@ -314,25 +328,31 @@ export default function ProfilePage() {
                     }}
                     className="px-3.5 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-colors"
                   >
-                    {showPasswordModal ? 'Cancel' : 'Change Password'}
+                    {showPasswordModal
+                      ? 'Cancel'
+                      : profile.hasPassword === false
+                        ? 'Set Password'
+                        : 'Change Password'}
                   </button>
                 </div>
 
                 {showPasswordModal && (
                   <form onSubmit={handlePasswordChange} className="p-4 bg-slate-50 border border-gray-200 rounded-xl space-y-3">
-                    <div>
-                      <label htmlFor="current-password" className="block text-[11px] font-bold text-gray-700 mb-1">
-                        Current Password *
-                      </label>
-                      <input
-                        id="current-password"
-                        type="password"
-                        value={currentPassword}
-                        onChange={(e) => setCurrentPassword(e.target.value)}
-                        required
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                      />
-                    </div>
+                    {profile.hasPassword !== false && (
+                      <div>
+                        <label htmlFor="current-password" className="block text-[11px] font-bold text-gray-700 mb-1">
+                          Current Password *
+                        </label>
+                        <input
+                          id="current-password"
+                          type="password"
+                          value={currentPassword}
+                          onChange={(e) => setCurrentPassword(e.target.value)}
+                          required
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                        />
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label htmlFor="new-password" className="block text-[11px] font-bold text-gray-700 mb-1">
@@ -434,19 +454,21 @@ export default function ProfilePage() {
                       <span>This action permanently deletes your merchant login user and signs you out immediately.</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label htmlFor="delete-password" className="block text-[11px] font-bold text-rose-900 mb-1">
-                          Current Password *
-                        </label>
-                        <input
-                          id="delete-password"
-                          type="password"
-                          value={deletePassword}
-                          onChange={(e) => setDeletePassword(e.target.value)}
-                          required
-                          className="w-full px-3 py-2 border border-rose-300 rounded-lg text-xs bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
-                        />
-                      </div>
+                      {profile.hasPassword !== false && (
+                        <div>
+                          <label htmlFor="delete-password" className="block text-[11px] font-bold text-rose-900 mb-1">
+                            Current Password *
+                          </label>
+                          <input
+                            id="delete-password"
+                            type="password"
+                            value={deletePassword}
+                            onChange={(e) => setDeletePassword(e.target.value)}
+                            required
+                            className="w-full px-3 py-2 border border-rose-300 rounded-lg text-xs bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                          />
+                        </div>
+                      )}
                       <div>
                         <label htmlFor="delete-confirm" className="block text-[11px] font-bold text-rose-900 mb-1">
                           Type DELETE to confirm *

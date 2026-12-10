@@ -49,9 +49,9 @@ public class RefundService {
     private TransactionTemplate transactionTemplate;
 
     public RefundService(PaymentRepository paymentRepository,
-                         RefundRepository refundRepository,
-                         PaymentProvider paymentProvider,
-                         PaymentStateMachine stateMachine) {
+            RefundRepository refundRepository,
+            PaymentProvider paymentProvider,
+            PaymentStateMachine stateMachine) {
         this.paymentRepository = paymentRepository;
         this.refundRepository = refundRepository;
         this.paymentProvider = paymentProvider;
@@ -65,7 +65,8 @@ public class RefundService {
         final long currentRefundedTotal;
         final boolean alreadyExists;
 
-        RefundInitResult(Refund refund, RefundAttempt attempt, Payment payment, long currentRefundedTotal, boolean alreadyExists) {
+        RefundInitResult(Refund refund, RefundAttempt attempt, Payment payment, long currentRefundedTotal,
+                boolean alreadyExists) {
             this.refund = refund;
             this.attempt = attempt;
             this.payment = payment;
@@ -74,7 +75,8 @@ public class RefundService {
         }
     }
 
-    public RefundResponse createRefund(UUID merchantId, UUID paymentId, String idempotencyKey, CreateRefundRequest request) {
+    public RefundResponse createRefund(UUID merchantId, UUID paymentId, String idempotencyKey,
+            CreateRefundRequest request) {
         // Validation: amount must be > 0
         if (request.getAmount() == null || request.getAmount() <= 0) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Refund amount must be greater than 0");
@@ -89,7 +91,8 @@ public class RefundService {
             }
         }
 
-        // Serialize concurrent refund requests on the same payment (regardless of idempotency key)
+        // Serialize concurrent refund requests on the same payment (regardless of
+        // idempotency key)
         String lockKey = "refund:lock:" + paymentId;
         String lockToken = (lockService != null) ? lockService.acquireLockWithToken(lockKey, 30) : null;
         if (lockToken == null && lockService != null) {
@@ -101,7 +104,8 @@ public class RefundService {
                     break;
                 }
                 if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                    Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
+                    Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId,
+                            idempotencyKey);
                     if (existing.isPresent()) {
                         return mapToResponse(existing.get());
                     }
@@ -109,13 +113,16 @@ public class RefundService {
             }
             lockToken = lockService.acquireLockWithToken(lockKey, 30);
             if (lockToken == null) {
-                throw new BusinessException(ErrorCode.BAD_REQUEST, "Concurrent refund already in progress for payment: " + paymentId);
+                throw new BusinessException(ErrorCode.BAD_REQUEST,
+                        "Concurrent refund already in progress for payment: " + paymentId);
             }
         }
 
         try {
-            // Transaction Phase 1: Lock Payment FOR UPDATE, validate refundable balance, persist REFUND_PENDING
-            RefundInitResult initResult = executeInTx(() -> initializeRefundInTx(merchantId, paymentId, idempotencyKey, request));
+            // Transaction Phase 1: Lock Payment FOR UPDATE, validate refundable balance,
+            // persist REFUND_PENDING
+            RefundInitResult initResult = executeInTx(
+                    () -> initializeRefundInTx(merchantId, paymentId, idempotencyKey, request));
             if (initResult.alreadyExists) {
                 return mapToResponse(initResult.refund);
             }
@@ -128,7 +135,8 @@ public class RefundService {
                     ? payment.getProviderPaymentId()
                     : payment.getRazorpayOrderId();
 
-            // External PSP Network Phase: No database transaction or HikariCP connection held open
+            // External PSP Network Phase: No database transaction or HikariCP connection
+            // held open
             RefundRequest providerRequest = RefundRequest.builder()
                     .refundId(refund.getId())
                     .providerPaymentId(refForRefund)
@@ -145,13 +153,14 @@ public class RefundService {
                 if (providerResponse != null && !providerResponse.isSuccess()
                         && !"PENDING".equalsIgnoreCase(providerResponse.getErrorCode())
                         && !"REFUND_PENDING".equalsIgnoreCase(providerResponse.getErrorCode())
-                        && providerResponse.getErrorCategory() == com.thirdprd.payment.provider.dto.ProviderErrorCategory.RETRYABLE_TIMEOUT) {
+                        && providerResponse
+                                .getErrorCategory() == com.thirdprd.payment.provider.dto.ProviderErrorCategory.RETRYABLE_TIMEOUT) {
                     isTimeout = true;
                 }
             } catch (Exception e) {
                 log.error("Provider refund call failed for paymentId {}: {}", paymentId, e.getMessage(), e);
-                isTimeout = com.thirdprd.payment.provider.ProviderErrorNormalizer.normalizeException(e)
-                        == com.thirdprd.payment.provider.dto.ProviderErrorCategory.RETRYABLE_TIMEOUT
+                isTimeout = com.thirdprd.payment.provider.ProviderErrorNormalizer.normalizeException(
+                        e) == com.thirdprd.payment.provider.dto.ProviderErrorCategory.RETRYABLE_TIMEOUT
                         || (e.getMessage() != null && e.getMessage().toUpperCase().contains("TIMEOUT"));
                 providerResponse = ProviderRefundResponse.builder()
                         .success(false)
@@ -164,7 +173,8 @@ public class RefundService {
             final ProviderRefundResponse finalProviderResponse = providerResponse;
             final boolean finalIsTimeout = isTimeout;
 
-            // Transaction Phase 2: Persist attempt outcome, refund status, atomic ledger debit, and Payment transition
+            // Transaction Phase 2: Persist attempt outcome, refund status, atomic ledger
+            // debit, and Payment transition
             Refund finalizedRefund = executeInTx(() -> finalizeRefundInTx(
                     merchantId, paymentId, refund, attempt, initResult.currentRefundedTotal,
                     request.getAmount(), finalProviderResponse, finalIsTimeout, latency));
@@ -177,7 +187,8 @@ public class RefundService {
         }
     }
 
-    private RefundInitResult initializeRefundInTx(UUID merchantId, UUID paymentId, String idempotencyKey, CreateRefundRequest request) {
+    private RefundInitResult initializeRefundInTx(UUID merchantId, UUID paymentId, String idempotencyKey,
+            CreateRefundRequest request) {
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
             if (existing.isPresent()) {
@@ -197,17 +208,21 @@ public class RefundService {
         if (payment.getStatus() != PaymentStatus.SUCCESS
                 && payment.getStatus() != PaymentStatus.PARTIALLY_REFUNDED
                 && payment.getStatus() != PaymentStatus.REFUND_FAILED) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "Payment cannot be refunded in current status: " + payment.getStatus());
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    "Payment cannot be refunded in current status: " + payment.getStatus());
         }
 
-        // Running-total check (includes pending and UNKNOWN refunds so concurrent/timed-out refunds cannot over-refund)
+        // Running-total check (includes pending and UNKNOWN refunds so
+        // concurrent/timed-out refunds cannot over-refund)
         Long currentRefundedTotal = refundRepository.sumSuccessfulRefundAmountByPaymentId(paymentId);
-        if (currentRefundedTotal == null) currentRefundedTotal = 0L;
+        if (currentRefundedTotal == null)
+            currentRefundedTotal = 0L;
 
         long remainingBalance = payment.getAmount() - currentRefundedTotal;
         if (request.getAmount() > remainingBalance) {
             throw new BusinessException(ErrorCode.BAD_REQUEST,
-                    String.format("Refund amount (%d paise) exceeds remaining refundable balance (%d paise)", request.getAmount(), remainingBalance));
+                    String.format("Refund amount (%d paise) exceeds remaining refundable balance (%d paise)",
+                            request.getAmount(), remainingBalance));
         }
 
         // Save initial Refund record in REFUND_PENDING state
@@ -225,7 +240,8 @@ public class RefundService {
             refund = refundRepository.save(refund);
         } catch (DataIntegrityViolationException e) {
             if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId, idempotencyKey);
+                Optional<Refund> existing = refundRepository.findByMerchantIdAndIdempotencyKey(merchantId,
+                        idempotencyKey);
                 if (existing.isPresent()) {
                     return new RefundInitResult(existing.get(), null, null, 0L, true);
                 }
@@ -257,8 +273,8 @@ public class RefundService {
     }
 
     private Refund finalizeRefundInTx(UUID merchantId, UUID paymentId, Refund refund, RefundAttempt attempt,
-                                      long currentRefundedTotal, long requestedAmount,
-                                      ProviderRefundResponse providerResponse, boolean isTimeout, int latency) {
+            long currentRefundedTotal, long requestedAmount,
+            ProviderRefundResponse providerResponse, boolean isTimeout, int latency) {
         if (attempt != null && attemptRepository != null) {
             attempt.setLatencyMs(latency);
             attempt.setCompletedAt(Instant.now());
@@ -274,8 +290,9 @@ public class RefundService {
 
         PaymentStatus refundTargetStatus;
         if (providerResponse.isSuccess()) {
-            refundTargetStatus = (currentRefundedTotal + requestedAmount >= payment.getAmount()) ?
-                    PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED;
+            refundTargetStatus = (currentRefundedTotal + requestedAmount >= payment.getAmount())
+                    ? PaymentStatus.REFUNDED
+                    : PaymentStatus.PARTIALLY_REFUNDED;
             refund.setStatus(PaymentStatus.SUCCESS);
             refund.setProviderRefundId(providerResponse.getProviderRefundId());
         } else if (isTimeout || "FORCE_TIMEOUT".equalsIgnoreCase(providerResponse.getErrorCode())) {
@@ -292,7 +309,8 @@ public class RefundService {
         } else {
             refundTargetStatus = PaymentStatus.REFUND_FAILED;
             refund.setStatus(PaymentStatus.REFUND_FAILED);
-            refund.setErrorCode(providerResponse.getErrorCode() != null ? providerResponse.getErrorCode() : "REFUND_FAILED");
+            refund.setErrorCode(
+                    providerResponse.getErrorCode() != null ? providerResponse.getErrorCode() : "REFUND_FAILED");
             refund.setErrorDescription(providerResponse.getErrorDescription() != null
                     ? providerResponse.getErrorDescription()
                     : "Refund declined by gateway provider");
@@ -332,11 +350,12 @@ public class RefundService {
     }
 
     /**
-     * Updates an async REFUND_PENDING or UNKNOWN refund via provider webhook confirmation.
+     * Updates an async REFUND_PENDING or UNKNOWN refund via provider webhook
+     * confirmation.
      */
     @Transactional
     public Optional<RefundResponse> processRefundStatusUpdate(String refundLookupRef, PaymentStatus targetStatus,
-                                                            String errorCode, String errorDescription) {
+            String errorCode, String errorDescription) {
         if (refundLookupRef == null || refundLookupRef.isBlank() || targetStatus == null) {
             return Optional.empty();
         }
@@ -373,7 +392,8 @@ public class RefundService {
             Long totalRefunded = refundRepository.sumSuccessfulRefundAmountByPaymentId(payment.getId());
             long total = totalRefunded != null ? totalRefunded : refund.getAmount();
             PaymentStatus nextPaymentStatus = total >= payment.getAmount()
-                    ? PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED;
+                    ? PaymentStatus.REFUNDED
+                    : PaymentStatus.PARTIALLY_REFUNDED;
             if (payment.getStatus() != nextPaymentStatus) {
                 stateMachine.validateTransition(payment.getStatus(), nextPaymentStatus);
                 payment.setStatus(nextPaymentStatus);

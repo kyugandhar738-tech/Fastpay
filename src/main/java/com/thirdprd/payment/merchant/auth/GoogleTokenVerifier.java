@@ -1,4 +1,4 @@
-package com.thirdprd.payment.customer.auth;
+package com.thirdprd.payment.merchant.auth;
 
 public interface GoogleTokenVerifier {
     GoogleUserInfo verify(String idToken);

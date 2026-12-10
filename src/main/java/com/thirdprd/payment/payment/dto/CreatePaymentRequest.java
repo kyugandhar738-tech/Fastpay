@@ -42,11 +42,13 @@ public class CreatePaymentRequest {
         this(orderId, method, vpa, upiFlow, null, null, null, null, notes);
     }
 
-    public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, String currency, Map<String, Object> notes) {
+    public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, String currency,
+            Map<String, Object> notes) {
         this(orderId, method, vpa, upiFlow, currency, null, null, null, notes);
     }
 
-    public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, String currency, Long amount, String bank, Boolean confirm, Map<String, Object> notes) {
+    public CreatePaymentRequest(UUID orderId, String method, String vpa, String upiFlow, String currency, Long amount,
+            String bank, Boolean confirm, Map<String, Object> notes) {
         this.orderId = orderId;
         this.method = method;
         this.vpa = vpa;

@@ -95,7 +95,7 @@ jwt:
 
 google:
   auth:
-    client-id: ${GOOGLE_CLIENT_ID:}
+    client-id: ${GOOGLE_CLIENT_ID:877251900771-9ip17q62e3e1mesrganr26rpc8cba2hj.apps.googleusercontent.com}
     jwk-set-uri: ${GOOGLE_JWK_SET_URI:https://www.googleapis.com/oauth2/v3/certs}
 
 cors:

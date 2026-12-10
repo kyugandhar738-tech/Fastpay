@@ -1,4 +1,4 @@
-package com.thirdprd.payment.customer.auth;
+package com.thirdprd.payment.merchant.auth;
 
 import org.springframework.stereotype.Service;
 
@@ -30,9 +30,6 @@ public class GoogleNonceService {
         return nonce;
     }
 
-    /**
-     * Checks if a nonce was issued by this server and has not been consumed or expired yet.
-     */
     public boolean consumeIfIssued(String nonce) {
         if (nonce == null || nonce.isBlank()) {
             return false;

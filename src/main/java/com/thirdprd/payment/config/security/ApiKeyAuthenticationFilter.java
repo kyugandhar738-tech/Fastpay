@@ -69,42 +69,24 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
             }
 
             if (jwtService != null && jwtService.validateToken(token)) {
-                if (jwtService.isCustomerToken(token)) {
-                    String customerIdStr = jwtService.getCustomerIdFromToken(token);
-                    if (customerIdStr != null && !customerIdStr.isBlank()) {
+                boolean sessionRevoked = merchantSessionRepository != null
+                        && merchantSessionRepository
+                                .existsByTokenFingerprintAndRevokedAtIsNotNull(sha256Hex(token));
+                if (!sessionRevoked) {
+                    String merchantIdStr = jwtService.getMerchantIdFromToken(token);
+                    if (merchantIdStr != null && !merchantIdStr.isBlank()) {
                         try {
-                            java.util.UUID customerId = java.util.UUID.fromString(customerIdStr);
-                            String email = jwtService.getEmailFromToken(token);
-                            CustomerPrincipal principal = new CustomerPrincipal(customerId, email, "CUSTOMER");
-                            CustomerAuthenticationToken customerAuth = new CustomerAuthenticationToken(
-                                    principal,
+                            java.util.UUID merchantId = java.util.UUID.fromString(merchantIdStr);
+                            String role = jwtService.getRoleFromToken(token);
+                            String authority = "ROLE_"
+                                    + (role != null && !role.isBlank() ? role.trim().toUpperCase() : "MERCHANT");
+                            MerchantAuthenticationToken authToken = new MerchantAuthenticationToken(
+                                    merchantId,
                                     token,
-                                    List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"))
-                            );
-                            SecurityContextHolder.getContext().setAuthentication(customerAuth);
+                                    List.of(new SimpleGrantedAuthority(authority)));
+                            SecurityContextHolder.getContext().setAuthentication(authToken);
                         } catch (IllegalArgumentException ignored) {
-                            // Invalid customer UUID in token -> leave unauthenticated
-                        }
-                    }
-                } else {
-                    boolean sessionRevoked = merchantSessionRepository != null
-                            && merchantSessionRepository.existsByTokenFingerprintAndRevokedAtIsNotNull(sha256Hex(token));
-                    if (!sessionRevoked) {
-                        String merchantIdStr = jwtService.getMerchantIdFromToken(token);
-                        if (merchantIdStr != null && !merchantIdStr.isBlank()) {
-                            try {
-                                java.util.UUID merchantId = java.util.UUID.fromString(merchantIdStr);
-                                String role = jwtService.getRoleFromToken(token);
-                                String authority = "ROLE_" + (role != null && !role.isBlank() ? role.trim().toUpperCase() : "MERCHANT");
-                                MerchantAuthenticationToken authToken = new MerchantAuthenticationToken(
-                                        merchantId,
-                                        token,
-                                        List.of(new SimpleGrantedAuthority(authority))
-                                );
-                                SecurityContextHolder.getContext().setAuthentication(authToken);
-                            } catch (IllegalArgumentException ignored) {
-                                // Invalid merchant UUID in token -> leave unauthenticated
-                            }
+                            // Invalid merchant UUID in token -> leave unauthenticated
                         }
                     }
                 }
@@ -148,7 +130,8 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
         }
         MerchantApiKey merchantApiKey = keyOptional.get();
         if (requireApiKeySecret) {
-            if (providedSecret == null || providedSecret.isBlank() || !verifyKeySecret(providedSecret, merchantApiKey.getKeySecretHash())) {
+            if (providedSecret == null || providedSecret.isBlank()
+                    || !verifyKeySecret(providedSecret, merchantApiKey.getKeySecretHash())) {
                 return;
             }
         } else if (providedSecret != null && !providedSecret.isBlank()) {
@@ -159,8 +142,7 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
         MerchantAuthenticationToken authToken = new MerchantAuthenticationToken(
                 merchantApiKey.getMerchantId(),
                 merchantApiKey.getKeyId(),
-                List.of(new SimpleGrantedAuthority("ROLE_MERCHANT"))
-        );
+                List.of(new SimpleGrantedAuthority("ROLE_MERCHANT")));
         SecurityContextHolder.getContext().setAuthentication(authToken);
     }
 
@@ -174,8 +156,7 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
         String sha256Hex = sha256Hex(rawSecret);
         return MessageDigest.isEqual(
                 sha256Hex.getBytes(StandardCharsets.UTF_8),
-                storedHash.trim().toLowerCase().getBytes(StandardCharsets.UTF_8)
-        );
+                storedHash.trim().toLowerCase().getBytes(StandardCharsets.UTF_8));
     }
 
     private String sha256Hex(String input) {

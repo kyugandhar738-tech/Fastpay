@@ -4,8 +4,10 @@ import com.thirdprd.payment.audit.entity.AuditLog;
 import com.thirdprd.payment.audit.repository.AuditLogRepository;
 import com.thirdprd.payment.common.dto.ApiResponse;
 import com.thirdprd.payment.common.enums.ErrorCode;
+import com.thirdprd.payment.common.exception.AccountConflictException;
 import com.thirdprd.payment.common.exception.BusinessException;
 import com.thirdprd.payment.common.exception.ResourceNotFoundException;
+import com.thirdprd.payment.common.exception.ServiceUnavailableException;
 import com.thirdprd.payment.common.exception.UnauthorizedException;
 import com.thirdprd.payment.config.security.JwtService;
 import com.thirdprd.payment.config.security.LoginRateLimiterService;
@@ -13,6 +15,9 @@ import com.thirdprd.payment.dispute.entity.Dispute;
 import com.thirdprd.payment.dispute.repository.DisputeRepository;
 import com.thirdprd.payment.invoice.entity.Invoice;
 import com.thirdprd.payment.invoice.repository.InvoiceRepository;
+import com.thirdprd.payment.merchant.auth.GoogleNonceService;
+import com.thirdprd.payment.merchant.auth.GoogleTokenVerifier;
+import com.thirdprd.payment.merchant.auth.GoogleUserInfo;
 import com.thirdprd.payment.merchant.entity.Merchant;
 import com.thirdprd.payment.merchant.repository.MerchantRepository;
 import com.thirdprd.payment.paymentlink.entity.PaymentLink;
@@ -102,6 +107,10 @@ public class MerchantPlatformController {
     private com.thirdprd.payment.dispute.service.DisputeService disputeService;
     @Autowired(required = false)
     private com.thirdprd.payment.merchant.repository.MerchantSessionRepository merchantSessionRepository;
+    @Autowired(required = false)
+    private GoogleTokenVerifier googleTokenVerifier;
+    @Autowired(required = false)
+    private GoogleNonceService googleNonceService;
 
     @Autowired
     public MerchantPlatformController(
@@ -179,7 +188,7 @@ public class MerchantPlatformController {
         Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
         boolean passwordMatches = false;
 
-        if (userOpt.isPresent()) {
+        if (userOpt.isPresent() && userOpt.get().getPasswordHash() != null) {
             passwordMatches = passwordEncoder.matches(password, userOpt.get().getPasswordHash());
         } else {
             // Constant-Time Timing Defense against Email Enumeration
@@ -219,6 +228,118 @@ public class MerchantPlatformController {
                         "role", user.getRole()
                 )
         );
+
+        return ResponseEntity.ok(ApiResponse.success(data));
+    }
+
+    @GetMapping("/google/nonce")
+    public ResponseEntity<ApiResponse<Map<String, String>>> getGoogleNonce() {
+        if (googleNonceService == null) {
+            throw new ServiceUnavailableException("Google Sign-In nonce service is unavailable.");
+        }
+        return ResponseEntity.ok(ApiResponse.success(Map.of("nonce", googleNonceService.issueNonce())));
+    }
+
+    @PostMapping("/google")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> loginWithGoogle(
+            @RequestBody(required = false) Map<String, String> request) {
+        if (googleTokenVerifier == null) {
+            throw new ServiceUnavailableException("Google Sign-In is not configured on this server.");
+        }
+        String credential = request != null
+                ? (request.get("credential") != null ? request.get("credential") : request.get("idToken"))
+                : null;
+        if (credential == null || credential.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("BAD_REQUEST", "Google ID token credential is required"));
+        }
+        String nonce = request != null ? request.get("nonce") : null;
+
+        GoogleUserInfo verified = googleTokenVerifier.verify(credential.trim(), nonce);
+        if (!verified.emailVerified()) {
+            throw new UnauthorizedException("Google account email address is not verified.");
+        }
+
+        String normalizedEmail = verified.email().trim().toLowerCase(Locale.ROOT);
+        Optional<User> bySub = userRepository.findByGoogleSub(verified.sub());
+
+        User user;
+        boolean isNewAccount = false;
+        if (bySub.isPresent()) {
+            user = bySub.get();
+            if (Boolean.FALSE.equals(user.getIsActive())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(ApiResponse.error("ACCOUNT_DISABLED", "This user account has been disabled"));
+            }
+            user.setEmailVerified(true);
+            if ((user.getName() == null || user.getName().isBlank())
+                    && verified.name() != null && !verified.name().isBlank()) {
+                user.setName(verified.name().trim());
+            }
+            if (verified.pictureUrl() != null && !verified.pictureUrl().isBlank()) {
+                user.setProfilePictureUrl(verified.pictureUrl().trim());
+            }
+            user.setUpdatedAt(Instant.now());
+            user = userRepository.save(user);
+        } else {
+            Optional<User> byEmail = userRepository.findByEmail(normalizedEmail);
+            if (byEmail.isPresent()) {
+                throw new AccountConflictException(
+                        "ACCOUNT_LINKING_REQUIRED",
+                        "An existing merchant account already uses " + normalizedEmail
+                                + ". Please sign in with your registered email and password."
+                );
+            }
+            String displayName = (verified.name() != null && !verified.name().isBlank())
+                    ? verified.name().trim()
+                    : normalizedEmail.substring(0, normalizedEmail.indexOf('@'));
+            User newUser = User.builder()
+                    .email(normalizedEmail)
+                    .passwordHash(null)
+                    .name(displayName)
+                    .role("OWNER")
+                    .jobTitle("Owner")
+                    .googleSub(verified.sub())
+                    .authProvider("GOOGLE")
+                    .emailVerified(true)
+                    .profilePictureUrl(verified.pictureUrl())
+                    .isActive(true)
+                    .twoFactorEnabled(false)
+                    .build();
+            newUser.setPasswordUpdatedAt(null);
+            user = userRepository.save(newUser);
+            isNewAccount = true;
+        }
+
+        UUID merchantId = resolveOrCreateMerchantId(user.getEmail(), user.getName());
+        String token = jwtService.generateToken(merchantId, user.getEmail(), user.getRole());
+        recordOrTouchSession(merchantId, user.getId(), token);
+
+        logAuditAction(
+                merchantId,
+                user.getId(),
+                user.getName(),
+                isNewAccount ? "ACTION_GOOGLE_REGISTER" : "ACTION_GOOGLE_LOGIN",
+                "USER",
+                user.getId().toString()
+        );
+
+        Map<String, Object> userPayload = new LinkedHashMap<>();
+        userPayload.put("id", user.getId().toString());
+        userPayload.put("email", user.getEmail());
+        userPayload.put("name", user.getName());
+        userPayload.put("role", user.getRole());
+        userPayload.put("authProvider", user.getAuthProvider());
+        userPayload.put("emailVerified", Boolean.TRUE.equals(user.getEmailVerified()));
+        if (user.getProfilePictureUrl() != null) {
+            userPayload.put("pictureUrl", user.getProfilePictureUrl());
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("token", token);
+        data.put("merchantId", merchantId.toString());
+        data.put("newAccount", isNewAccount);
+        data.put("user", userPayload);
 
         return ResponseEntity.ok(ApiResponse.success(data));
     }
@@ -358,18 +479,24 @@ public class MerchantPlatformController {
         User user = resolveAuthenticatedUser(token, merchantId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", merchantId));
 
-        String currentPassword = request.get("currentPassword");
-        String newPassword = request.get("newPassword");
-        String confirmPassword = request.get("confirmPassword");
+        String currentPassword = request != null ? request.get("currentPassword") : null;
+        String newPassword = request != null ? request.get("newPassword") : null;
+        String confirmPassword = request != null ? request.get("confirmPassword") : null;
+        boolean hasExistingPassword = user.getPasswordHash() != null && !user.getPasswordHash().isBlank();
 
-        if (currentPassword == null || currentPassword.isBlank()
-                || newPassword == null || newPassword.isBlank()) {
+        if (newPassword == null || newPassword.isBlank()) {
             return ResponseEntity.badRequest()
-                    .body(ApiResponse.error("BAD_REQUEST", "Current password and new password are required"));
+                    .body(ApiResponse.error("BAD_REQUEST", "New password is required"));
         }
-        if (!passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(ApiResponse.error("INVALID_PASSWORD", "Current password is incorrect"));
+        if (hasExistingPassword) {
+            if (currentPassword == null || currentPassword.isBlank()) {
+                return ResponseEntity.badRequest()
+                        .body(ApiResponse.error("BAD_REQUEST", "Current password and new password are required"));
+            }
+            if (!passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body(ApiResponse.error("INVALID_PASSWORD", "Current password is incorrect"));
+            }
         }
         if (newPassword.trim().length() < 8) {
             return ResponseEntity.badRequest()
@@ -379,7 +506,7 @@ public class MerchantPlatformController {
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("PASSWORD_MISMATCH", "New password and confirmation do not match"));
         }
-        if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+        if (hasExistingPassword && passwordEncoder.matches(newPassword, user.getPasswordHash())) {
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("PASSWORD_REUSE", "New password must differ from current password"));
         }
@@ -518,14 +645,21 @@ public class MerchantPlatformController {
         User user = resolveAuthenticatedUser(token, merchantId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", merchantId));
 
+        boolean hasExistingPassword = user.getPasswordHash() != null && !user.getPasswordHash().isBlank();
         String password = request != null ? request.get("password") : null;
-        if (password == null || password.isBlank()) {
+        String confirmText = request != null ? request.get("confirmText") : null;
+        if (hasExistingPassword) {
+            if (password == null || password.isBlank()) {
+                return ResponseEntity.badRequest()
+                        .body(ApiResponse.error("BAD_REQUEST", "Current password is required to delete your account"));
+            }
+            if (!passwordEncoder.matches(password, user.getPasswordHash())) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                        .body(ApiResponse.error("INVALID_PASSWORD", "Incorrect password. Account was not deleted."));
+            }
+        } else if (!"DELETE".equals(confirmText)) {
             return ResponseEntity.badRequest()
-                    .body(ApiResponse.error("BAD_REQUEST", "Current password is required to delete your account"));
-        }
-        if (!passwordEncoder.matches(password, user.getPasswordHash())) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(ApiResponse.error("INVALID_PASSWORD", "Incorrect password. Account was not deleted."));
+                    .body(ApiResponse.error("BAD_REQUEST", "Confirmation text DELETE is required to delete your Google SSO account"));
         }
 
         if (merchantSessionRepository != null) {
@@ -1458,9 +1592,9 @@ public class MerchantPlatformController {
         String jobTitle = user != null && user.getJobTitle() != null && !user.getJobTitle().isBlank()
                 ? user.getJobTitle() : role;
         boolean twoFactorEnabled = user != null && Boolean.TRUE.equals(user.getTwoFactorEnabled());
-        Instant pwdUpdated = user != null && user.getPasswordUpdatedAt() != null
-                ? user.getPasswordUpdatedAt()
-                : (user != null ? user.getCreatedAt() : Instant.now());
+        boolean hasPassword = user != null && user.getPasswordHash() != null && !user.getPasswordHash().isBlank();
+        String authProvider = user != null && user.getAuthProvider() != null ? user.getAuthProvider() : "LOCAL";
+        Instant pwdUpdated = user != null ? user.getPasswordUpdatedAt() : Instant.now();
 
         String[] nameParts = fullName.trim().split("\\s+", 2);
         String firstName = nameParts.length > 0 ? nameParts[0] : fullName;
@@ -1496,7 +1630,10 @@ public class MerchantPlatformController {
         profile.put("role", role);
         profile.put("jobTitle", jobTitle);
         profile.put("twoFactorEnabled", twoFactorEnabled);
-        profile.put("passwordUpdatedAt", pwdUpdated != null ? pwdUpdated.toString() : Instant.now().toString());
+        profile.put("hasPassword", hasPassword);
+        profile.put("authProvider", authProvider);
+        profile.put("profilePictureUrl", user != null && user.getProfilePictureUrl() != null ? user.getProfilePictureUrl() : "");
+        profile.put("passwordUpdatedAt", pwdUpdated != null ? pwdUpdated.toString() : null);
         profile.put("sessions", sessionsList);
         return profile;
     }

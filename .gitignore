@@ -17,7 +17,6 @@ out/
 .env.local
 .env.*.local
 !.env.example
-!customer-frontend/.env.example
 !merchant-frontend/.env.example
 
 # Google OAuth Credentials (never commit)

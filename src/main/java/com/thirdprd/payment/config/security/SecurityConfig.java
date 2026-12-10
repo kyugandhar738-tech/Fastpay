@@ -64,9 +64,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus", "/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html").permitAll()
                         .requestMatchers("/api/v1/webhooks/**").permitAll()
-                        .requestMatchers("/api/v1/auth/google", "/api/v1/auth/google/nonce", "/api/v1/auth/login", "/api/v1/auth/register").permitAll()
-                        .requestMatchers("/api/v1/auth/me").hasRole("CUSTOMER")
-                        .requestMatchers("/api/v1/merchant/register", "/api/v1/merchant/login", "/api/v1/merchant/forgot-password").permitAll()
+                        .requestMatchers("/api/v1/merchant/register", "/api/v1/merchant/login", "/api/v1/merchant/forgot-password", "/api/v1/merchant/google", "/api/v1/merchant/google/nonce").permitAll()
                         .requestMatchers("/api/v1/links/public/**").permitAll()
                         .requestMatchers("/api/v1/checkout-session/**").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/v1/payments/*/stream").permitAll()

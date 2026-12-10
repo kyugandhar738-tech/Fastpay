@@ -294,8 +294,54 @@ export interface MerchantProfileResponse {
   role: string;
   jobTitle: string;
   twoFactorEnabled: boolean;
-  passwordUpdatedAt: string;
+  hasPassword?: boolean;
+  authProvider?: string;
+  profilePictureUrl?: string;
+  passwordUpdatedAt?: string | null;
   sessions: MerchantSessionItem[];
+}
+
+export interface MerchantGoogleAuthResponse {
+  token: string;
+  merchantId: string;
+  newAccount?: boolean;
+  user: {
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+    authProvider?: string;
+    emailVerified?: boolean;
+    pictureUrl?: string;
+  };
+}
+
+export async function fetchMerchantGoogleNonce(): Promise<string> {
+  const res = await fetch(`${BASE_URL}/api/v1/merchant/google/nonce`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  const json = await parseJsonSafely<{ nonce: string }>(res);
+  if (!res.ok || !json?.success || !json.data?.nonce) {
+    throw new Error(json?.error?.message || `Failed to prepare Google Sign-In (HTTP ${res.status})`);
+  }
+  return json.data.nonce;
+}
+
+export async function loginMerchantWithGoogle(
+  credential: string,
+  nonce?: string | null
+): Promise<MerchantGoogleAuthResponse> {
+  const res = await fetch(`${BASE_URL}/api/v1/merchant/google`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credential, ...(nonce ? { nonce } : {}) }),
+  });
+  const json = await parseJsonSafely<MerchantGoogleAuthResponse>(res);
+  if (!res.ok || !json?.success || !json.data?.token) {
+    throw new Error(json?.error?.message || `Google Sign-In failed (HTTP ${res.status})`);
+  }
+  return json.data;
 }
 
 export async function getMerchantProfile(): Promise<MerchantProfileResponse> {
@@ -325,7 +371,7 @@ export async function updateMerchantProfile(payload: {
 }
 
 export async function changeMerchantPassword(payload: {
-  currentPassword: string;
+  currentPassword?: string;
   newPassword: string;
   confirmPassword: string;
 }): Promise<{ message: string; passwordUpdatedAt: string }> {
@@ -386,10 +432,16 @@ export async function logoutMerchantApi(): Promise<void> {
   }
 }
 
-export async function deleteMerchantAccount(password: string): Promise<void> {
+export async function deleteMerchantAccount(
+  passwordOrPayload: string | { password?: string; confirmText?: string }
+): Promise<void> {
+  const bodyPayload =
+    typeof passwordOrPayload === 'string'
+      ? { password: passwordOrPayload }
+      : passwordOrPayload;
   const res = await merchantFetch('/api/v1/merchant/profile', {
     method: 'DELETE',
-    body: JSON.stringify({ password }),
+    body: JSON.stringify(bodyPayload),
   });
   const json = await parseJsonSafely<any>(res);
   if (!res.ok || !json?.success) {

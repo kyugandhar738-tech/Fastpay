@@ -1,10 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
 import { getOrder, createDemoOrder, createPayment, verifyUpiId, clearAttemptIdempotencyKey, PaymentResponse, OrderResponse, UpiVerificationResponse } from '../../../lib/api';
-import { CustomerSessionProfile, getCustomerProfile, getCustomerToken, logoutCustomer } from '../../../lib/auth';
 import { PaymentSseClient } from '../../../lib/sse';
 import { FastPayLogo } from '../../../components/ui/FastPayLogo';
 import {
@@ -51,13 +49,6 @@ export default function MethodSelectionPage() {
   // Session UPI QR Data
   const [upiQrData, setUpiQrData] = useState<string>('upi://pay?pa=merchant@upi&pn=Acme%20Store&am=7000&cu=INR');
   const [activePayment, setActivePayment] = useState<PaymentResponse | null>(null);
-  const [customerSession, setCustomerSessionState] = useState<CustomerSessionProfile | null>(null);
-
-  useEffect(() => {
-    if (getCustomerToken()) {
-      setCustomerSessionState(getCustomerProfile());
-    }
-  }, []);
 
   const loadCheckoutOrder = async () => {
     if (!orderId) return;
@@ -263,42 +254,6 @@ export default function MethodSelectionPage() {
               <button onClick={() => router.back()} className="text-gray-400 hover:text-gray-600 transition-colors">
                 <X className="w-5 h-5" />
               </button>
-            </div>
-
-            {/* Optional Customer Session Bar */}
-            <div className="mb-4 px-3 py-2 rounded-xl bg-slate-50 border border-gray-200 flex items-center justify-between text-[11px]">
-              {customerSession ? (
-                <>
-                  <span className="text-gray-700 font-medium truncate">
-                    Signed in as <strong className="text-gray-900">{customerSession.email}</strong>
-                  </span>
-                  <div className="flex items-center space-x-2 shrink-0 ml-2">
-                    <Link href="/account" className="text-blue-600 font-bold hover:underline">
-                      Account
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        logoutCustomer();
-                        setCustomerSessionState(null);
-                      }}
-                      className="text-gray-500 hover:text-rose-600 font-semibold"
-                    >
-                      Sign out
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <span className="text-gray-500">Paying as guest</span>
-                  <Link
-                    href={`/login?redirect=${encodeURIComponent(`/checkout/${orderId}`)}`}
-                    className="text-blue-600 font-bold hover:underline shrink-0"
-                  >
-                    Continue with Google
-                  </Link>
-                </>
-              )}
             </div>
 
             {/* Order Info */}
