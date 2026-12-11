@@ -218,10 +218,10 @@ describe('Merchant Google Sign-In & Sign-Up SSO', () => {
     fireEvent.click(setPwdBtn);
 
     expect(screen.queryByLabelText(/Current Password/i)).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText(/New Password \*/i), {
+    fireEvent.change(screen.getByLabelText(/^New Password \*/i), {
       target: { value: 'NewStrongPass99!' },
     });
-    fireEvent.change(screen.getByLabelText(/Confirm New Password \*/i), {
+    fireEvent.change(screen.getByLabelText(/^Confirm New Password \*/i), {
       target: { value: 'NewStrongPass99!' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Update Password' }));
